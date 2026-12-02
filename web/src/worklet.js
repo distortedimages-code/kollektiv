@@ -1,0 +1,181 @@
+// KOLLEKTIV — the audio worklet: the engine (kollektiv.wasm) and the sequencer, sample-accurate to the engine's chunks.
+// The page sends the project's patterns and settings; this side plays them and reports where it is.
+const CH = 32;
+
+class Kollektiv extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const o = (options && options.processorOptions) || {};
+    this.ok = false;
+    this.q = [];
+    try {
+      const mod = new WebAssembly.Module(o.wasm);
+      const stub = () => 0;
+      this.inst = new WebAssembly.Instance(mod, { wasi_snapshot_preview1: { fd_close: stub, fd_seek: stub, fd_write: stub, proc_exit: stub } });
+      this.x = this.inst.exports;
+      this.x.kv_init(sampleRate, o.lite ? 1 : 0);
+      this.ok = true;
+    } catch (e) {
+      this.port.postMessage({ type: 'error', message: String(e && e.message || e) });
+    }
+    // the sequencer
+    this.playing = false;
+    this.pos = 0;              // samples since play
+    this.step = 0;             // the global step that comes next
+    this.nextAt = 0;           // when (samples since play)
+    this.bpm = 120; this.swing = 0;
+    this.root = 0; this.iv = [0, 2, 3, 5, 7, 8, 10];
+    this.tracks = [];          // [{ m, base, oct, len, kit, mono, tie, mute, steps: { s: [[deg, vel, len], ...] } }]
+    this.solo = -1;
+    this.rec = null;           // { t } while KEYS records
+    this.skip = {};            // notes just recorded on a step (not played again this round): 't:s:deg'
+    this.reportEvery = Math.round(sampleRate / 30); this.reportIn = 0;
+    this.sel = 0;
+    this.held = new Map();     // live keys held: id -> { t, midi, deg, at (step), atPos }
+    this.port.onmessage = e => this.msg(e.data);
+    if (this.ok) this.port.postMessage({ type: 'ready', sr: sampleRate });
+  }
+
+  msg(d) {
+    const x = this.x;
+    if (!this.ok) return;
+    switch (d.type) {
+      case 'song':
+        this.bpm = d.bpm; this.swing = d.swing; this.root = d.root; this.iv = d.iv;
+        x.kv_set_scale(d.mask); x.kv_set_g(0, d.bpm);
+        if (d.tracks) this.tracks = d.tracks;
+        break;
+      case 'track': this.tracks[d.t] = d.track; break;
+      case 'machine': x.kv_set_machine(d.t, d.m); break;
+      case 'p':
+        if (d.src === 'ip') x.kv_set_ip(d.t, d.key, d.v);
+        else if (d.src === 'kp') x.kv_set_kp(d.t, d.key, d.v);
+        else if (d.src === 'st') x.kv_set_st(d.t, d.key, d.v);
+        else if (d.src === 'g') x.kv_set_g(d.key, d.v);
+        break;
+      case 'bulk':                       // a whole track's or project's settings at once: [[src, t, key, v], ...]
+        for (const [src, t, key, v] of d.list) {
+          if (src === 'ip') x.kv_set_ip(t, key, v); else if (src === 'kp') x.kv_set_kp(t, key, v);
+          else if (src === 'st') x.kv_set_st(t, key, v); else if (src === 'g') x.kv_set_g(key, v);
+          else if (src === 'm') x.kv_set_machine(t, v); else if (src === 'slot') x.kv_set_slot(t, key, v);
+        }
+        break;
+      case 'slot': x.kv_set_slot(d.t, d.pad, d.slot); break;
+      case 'sample': {
+        const n = d.data.length, p = x.kv_alloc(n);
+        new Float32Array(x.memory.buffer, p, n).set(d.data);
+        x.kv_sample_set(d.slot, p, n, d.rate, d.root || 60, d.ls || 0, d.le || 0);
+        break;
+      }
+      case 'play':
+        if (d.on && !this.playing) { this.pos = 0; this.step = 0; this.nextAt = 0; this.skip = {}; }
+        if (!d.on && this.playing) x.kv_all_off();
+        this.playing = !!d.on;
+        x.kv_transport(this.playing ? 1 : 0);
+        break;
+      case 'key': {                      // a key on the KEYS grid: on / off
+        if (d.on) {
+          x.kv_note_on(d.t, d.midi, d.vel, 0, 1);
+          this.held.set(d.id, { t: d.t, midi: d.midi, deg: d.deg, vel: d.vel, at: this.recStep(d.t), atPos: this.pos });
+          if (this.rec && this.rec.t === d.t && this.playing) {
+            const s = this.recStep(d.t);
+            this.skip[d.t + ':' + s + ':' + d.deg] = 1;
+            this.port.postMessage({ type: 'rec', t: d.t, step: s, deg: d.deg, vel: d.vel, len: 1 });
+          }
+        } else {
+          const h = this.held.get(d.id);
+          if (h) {
+            x.kv_note_off(h.t, h.midi);
+            if (this.rec && this.rec.t === h.t && this.playing) {
+              const len = Math.max(1, Math.round((this.pos - h.atPos) / this.stepLen()));
+              if (len > 1) this.port.postMessage({ type: 'reclen', t: h.t, step: h.at, deg: h.deg, len });
+            }
+            this.held.delete(d.id);
+          }
+        }
+        break;
+      }
+      case 'rec': this.rec = d.on ? { t: d.t } : null; break;
+      case 'sel': this.sel = d.t; break;
+      case 'solo': this.solo = d.t; break;
+      case 'audition': x.kv_note_on(d.t, d.midi, d.vel, d.hold, 0); break;
+      case 'alloff': x.kv_all_off(); break;
+    }
+  }
+
+  stepLen() { return sampleRate * 60 / Math.max(20, this.bpm) / 4; }
+  // the step a key pressed now lands on (the nearest, on the track's own length)
+  recStep(t) {
+    const tr = this.tracks[t]; if (!tr) return 0;
+    const L = this.stepLen();
+    const g = Math.round(this.pos / L);
+    return ((g % tr.len) + tr.len) % tr.len;
+  }
+
+  fire(s) {
+    const x = this.x, L = this.stepLen();
+    for (let t = 0; t < this.tracks.length; t++) {
+      const tr = this.tracks[t];
+      if (!tr || !tr.steps || tr.mute) continue;
+      const ts = s % tr.len;
+      const notes = tr.steps[ts];
+      if (!notes || !notes.length) continue;
+      for (const [deg, vel, len] of notes) {
+        const key = t + ':' + ts + ':' + deg;
+        if (this.skip[key]) { delete this.skip[key]; continue; }
+        let midi;
+        if (tr.kit) midi = 36 + deg;
+        else {
+          const n = this.iv.length, o = Math.floor(deg / n), i = deg - o * n;
+          midi = tr.base + 12 * tr.oct + this.root + this.iv[i] + 12 * o;
+        }
+        // the gate: len steps (0: until the next note, for the machines that hold on: HALO, CHOIR)
+        const hold = len > 0 ? Math.max(0.01, len * L / sampleRate - 0.004) : (tr.tie ? 0 : L / sampleRate);
+        x.kv_note_on(t, midi, vel, hold, 0);
+      }
+    }
+  }
+
+  process(inputs, outputs) {
+    const out = outputs[0];
+    if (!this.ok || !out || !out[0]) return true;
+    const x = this.x, n = out[0].length;
+    const L = out[0], R = out[1] || out[0];
+    for (let off = 0; off < n; off += CH) {
+      const m = Math.min(CH, n - off);
+      if (this.playing) {
+        // the steps that fall in this chunk start with it
+        while (this.pos + m > this.nextAt) {
+          this.fire(this.step);
+          this.step++;
+          const sl = this.stepLen();
+          const base = this.step * sl;
+          this.nextAt = base + (this.step % 2 === 1 ? this.swing * sl * 0.5 : 0);
+          if (this.step > 1e9) this.step = 0;
+        }
+        this.pos += m;
+      }
+      x.kv_process(m);
+      const mem = x.memory.buffer;
+      L.set(new Float32Array(mem, x.kv_out_l(), m), off);
+      R.set(new Float32Array(mem, x.kv_out_r(), m), off);
+    }
+    this.reportIn -= n;
+    if (this.reportIn <= 0) {
+      this.reportIn = this.reportEvery;
+      const tr = new Float32Array(8 * 9);
+      const mem = x.memory.buffer;
+      for (let t = 0; t < 8; t++) {
+        const info = new Float32Array(mem, x.kv_track_info(t), 9);
+        tr.set(info, t * 9);
+      }
+      const ip = new Float32Array(mem, x.kv_imp_info(this.sel), 340).slice();
+      const mi = new Float32Array(mem, x.kv_master_info(), 4).slice();
+      const sl = this.stepLen();
+      this.port.postMessage({ type: 'tick', playing: this.playing, step: this.playing ? Math.max(0, this.step - 1) : -1,
+        frac: this.playing ? ((this.pos - (this.step - 1) * sl) / sl) : 0, tr, ip, mi, qm: x.kv_qmask() }, [tr.buffer, ip.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('kollektiv', Kollektiv);

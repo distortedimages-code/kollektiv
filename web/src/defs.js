@@ -1,0 +1,208 @@
+// KOLLEKTIV — what the engine knows, as the page names it: the scales, the machines and their pages of knobs, the strip,
+// the project's settings. Knob values are 0..1 everywhere (as the engine keeps them).
+import { IMPAKT_PARAM as P, IMPAKT_DEFAULTS, IMPAKT_PRESETS } from './data/impakt_presets.js';
+import { KITS } from './data/kits.js';
+export { P, IMPAKT_PRESETS, KITS };
+
+// ---------------------------------------------------------------------------------------------------------- scales
+export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+export const SCALES = [
+  { id: 'MINOR', short: 'MIN', name: 'MINOR', iv: [0, 2, 3, 5, 7, 8, 10] },
+  { id: 'MAJOR', short: 'MAJ', name: 'MAJOR', iv: [0, 2, 4, 5, 7, 9, 11] },
+  { id: 'DORIAN', short: 'DOR', name: 'DORIAN', iv: [0, 2, 3, 5, 7, 9, 10] },
+  { id: 'PHRYGIAN', short: 'PHR', name: 'PHRYGIAN', iv: [0, 1, 3, 5, 7, 8, 10] },
+  { id: 'LYDIAN', short: 'LYD', name: 'LYDIAN', iv: [0, 2, 4, 6, 7, 9, 11] },
+  { id: 'MIXO', short: 'MIXO', name: 'MIXOLYDIAN', iv: [0, 2, 4, 5, 7, 9, 10] },
+  { id: 'LOCRIAN', short: 'LOC', name: 'LOCRIAN', iv: [0, 1, 3, 5, 6, 8, 10] },
+  { id: 'HARMMIN', short: 'HMIN', name: 'HARM. MINOR', iv: [0, 2, 3, 5, 7, 8, 11] },
+  { id: 'MELMIN', short: 'MMIN', name: 'MEL. MINOR', iv: [0, 2, 3, 5, 7, 9, 11] },
+  { id: 'PHRDOM', short: 'PDOM', name: 'PHRYG. DOM', iv: [0, 1, 4, 5, 7, 8, 10] },
+  { id: 'HUNGMIN', short: 'HUNG', name: 'HUNG. MINOR', iv: [0, 2, 3, 6, 7, 8, 11] },
+  { id: 'PENTMIN', short: 'PMIN', name: 'PENTA MINOR', iv: [0, 3, 5, 7, 10] },
+  { id: 'PENTMAJ', short: 'PMAJ', name: 'PENTA MAJOR', iv: [0, 2, 4, 7, 9] },
+  { id: 'BLUES', short: 'BLUE', name: 'BLUES', iv: [0, 3, 5, 6, 7, 10] },
+  { id: 'INSEN', short: 'INSN', name: 'IN SEN', iv: [0, 1, 5, 7, 10] },
+  { id: 'HIRAJ', short: 'HIRA', name: 'HIRAJOSHI', iv: [0, 2, 3, 7, 8] },
+  { id: 'WHOLE', short: 'WHOL', name: 'WHOLE TONE', iv: [0, 2, 4, 6, 8, 10] },
+  { id: 'DIM', short: 'DIM', name: 'DIMINISHED', iv: [0, 2, 3, 5, 6, 8, 9, 11] },
+  { id: 'CHROM', short: 'CHRO', name: 'CHROMATIC', iv: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+];
+export const scaleOf = id => SCALES.find(s => s.id === id) || SCALES[0];
+// a degree of the scale (0 = the root; any integer, octaves included) in semitones over the root
+export function degToSemi(deg, iv) {
+  const n = iv.length, o = Math.floor(deg / n), i = deg - o * n;
+  return iv[i] + 12 * o;
+}
+// the scale's pitch classes (bit 0 = C), on its root
+export function scaleMask(root, iv) { let m = 0; for (const s of iv) m |= 1 << ((root + s) % 12); return m; }
+
+// ---------------------------------------------------------------------------------------------------------- formats
+const pct = v => Math.round(v * 100) + '%';
+const off = f => v => v < 0.005 ? 'OFF' : f(v);
+const list = (L) => v => L[Math.min(L.length - 1, Math.floor(v * L.length))];
+const sec = s => s < 1 ? Math.round(s * 1000) + 'ms' : s.toFixed(s < 10 ? 2 : 1) + 's';
+const bip = (range, unit = '') => v => { const x = Math.round((v - 0.5) * 2 * range); return (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x) + unit; };
+const hz = h => h >= 1000 ? (h / 1000).toFixed(h < 10000 ? 1 : 0) + 'k' : Math.round(h) + '';
+export const F = { pct, off, list, sec, bip, hz };
+// a knob: { id, label, src: 'ip' (IMPAKT's settings) | 'kp' (the machine's own) | 'st' (the strip) | 'tr' (the page's),
+// key: its number there, fmt, steps (a list: the knob clicks through them), bip (drawn from its middle), def }
+const k = (label, src, key, fmt = pct, more = {}) => ({ label, src, key, fmt, ...more });
+const st = n => ({ steps: n });
+
+const EP_FAM = ['BASIC', 'PULSE', 'HARM', 'VOX', 'RAND', 'LOGIC', 'FM', 'PERC'];
+const EP_NAMES = [
+  { b: ['SIN', 'TRI', 'SAW', 'SQR', 'P25', 'HSIN', 'ASIN', 'RAMP'], c: ['RAW', '+OCT', 'FOLD', 'CLIP', 'POW', 'MIRR', 'QNT', 'PD'] },
+  { b: [0, 1, 2, 3, 4, 5, 6, 7].map(b => '≥' + Math.round((b * 8 + 1) / 65 * 100) + '%'), c: [0, 1, 2, 3, 4, 5, 6, 7].map(c => 'W' + (c + 1)) },
+  { b: ['SAW', 'SQR', 'EQUAL', 'OCT', 'ORGAN', 'ODD', 'HIGH', 'PRIME'], c: ['1 P', '2 P', '3 P', '4 P', '6 P', '8 P', '16 P', '64 P'] },
+  { b: ['A', 'E', 'I', 'O', 'U', 'AE', 'ER', 'M'], c: [0, 1, 2, 3, 4, 5, 6, 7].map(c => Math.round(55 * Math.pow(2, c * 3 / 7)) + 'Hz') },
+  { b: [1, 2, 3, 4, 5, 6, 7, 8].map(s => 'SEED ' + s), c: ['RAW', 'H2', 'H4', 'H8', 'H16', 'H32', 'S16', 'S6'] },
+  { b: ['XOR', 'MUL', 'AND', 'REV', 'GRAY', 'OR', 'POP', 'SQR'], c: [1, 2, 3, 4, 5, 6, 7, 8].map(k => 'K' + k) },
+  { b: ['1:1', '1:2', '1:3', '2:1', '3:2', '1:4', '3:1', '5:2'], c: ['I .5', 'I 1', 'I 1.5', 'I 2', 'I 3', 'I 4', 'I 6', 'I 8'] },
+  { b: ['KICK', 'SNARE', 'TICKS', 'STAIR', 'DECAY', 'BURST', 'SINC', 'METAL'], c: [1, 2, 3, 4, 5, 6, 7, 8].map(s => 'SHP ' + s) }];
+const HALO_SHAPES = ['5TH', 'SUS2', 'SUS4', 'TRI', 'ADD9', '7TH', '9TH', '11TH', '6/9', 'QRTL', '5THS', 'CLST'];
+const HALO_PROGS = ['OFF', 'AEON', 'DUSK', 'TIDE', 'VAMP', 'DAWN', 'FALL', 'RISE', '4THS', 'AMBR', 'SLIP', 'MEDI',
+  'CANON', 'AXIS', '50S', 'CADN', 'TURN', 'II-V', 'ROYL', 'EPIC', 'FOLIA', 'ROMA', 'HYMN', 'PEDL', 'TIN↓', 'TIN↑', 'MIRR',
+  'NAPL', 'VEIL', 'LIFT', 'ANDA', 'HAZE', 'DORN', 'NOIR', 'STAIR', 'WALK'];
+const HALO_MODES = ['KEY', 'AEOL', 'DOR', 'PHRY', 'LYD', 'MIXO', 'ION', 'HARM', 'MPNT', 'WHOL', 'HIRA', 'OCTA'];
+const HALO_WAVES = ['SINE', 'SOFT', 'SAW', 'PLS', 'GLAS', 'METL'];
+const CHOIR_VOWELS = ['MM', 'OO', 'OH', 'AH', 'EH', 'EE'], CHOIR_PARTS = ['SOLO', '+3RD', '+5TH', 'TRIAD', '-3RD', '-OCT'];
+const CHOIR_SHIMS = ['OFF', 'OCT↑', '5TH↑', 'OCT↓'];
+const morph = L => v => { const w = Math.min(1, Math.max(0, v)) * (L.length - 1), i = Math.round(w); return Math.abs(w - i) < 0.1 ? L[i] : L[Math.floor(w)] + '›' + L[Math.min(L.length - 1, Math.floor(w) + 1)]; };
+const tune = bip(24);
+const dec10 = v => v >= 0.99 ? 'HOLD' : sec(0.01 * Math.pow(400, v));
+
+export const MACHINES = [
+  { id: 'EPROM', name: 'EPROM', long: '8-BIT ROM · ANALOG VCO', mono: true, base: 48, color: '#ffb000',
+    pages: [
+      { id: 'ROM', knobs: [k('FAMILY', 'ip', P.A, list(EP_FAM), st(8)), k('WAVE B', 'ip', P.B, null, { ...st(8), fmtx: 'epb' }), k('WAVE C', 'ip', P.C, null, { ...st(8), fmtx: 'epc' }),
+        k('SYNC', 'ip', P.D, v => v < 0.02 ? 'OFF' : '×' + (1 + 7 * (v - 0.02) / 0.98).toFixed(2)), k('FM', 'ip', P.E, off(pct)),
+        k('DECAY', 'ip', P.DEC, dec10), k('TUNE', 'ip', P.TUNE, tune, { bip: true }), k('STEP', 'ip', P.S8, list(['256', '128', '64', '32', '16', '8']), st(6))] },
+      { id: 'VCO', knobs: [k('BITS', 'ip', P.S9, list(['8', '7', '6', '5', '4', '3', '2', '1']), st(8)),
+        k('TAP', 'ip', P.S10, list(['OFF', 'D7', 'D6', 'D5', 'D4', 'D3', 'D2', 'D1', 'D0']), st(9)), k('SUB', 'ip', P.S12, off(pct)), k('DAC', 'ip', P.S13, off(pct)),
+        k('TONE', 'ip', P.S14, v => v >= 0.995 ? 'OPEN' : hz(400 * Math.pow(2, v * 5.6))), k('FM RATIO', 'ip', P.S1, list(['¼', '½', '1', '1½', '2', '2½', '3', '4', '5', '6', '7', '8']), st(12)),
+        k('PITCH ENV', 'ip', P.S5, bip(48), { bip: true }), k('DRIFT', 'ip', P.S7, off(pct))] },
+      { id: 'SCAN', knobs: [k('PATH', 'ip', P.S15, list(['C', 'B', 'A', 'BC', 'ABC']), st(5)), k('SPAN', 'ip', P.S16, bip(7), { bip: true }),
+        k('MODE', 'ip', P.S17, list(['POS', 'ENV', 'RAMP', 'TRI', 'SAW', 'RND']), st(6)), k('TIME', 'ip', P.S18, v => sec(0.005 * Math.pow(2000, v))),
+        k('LOCK', 'ip', P.S19, list(['FREE', 'TEMPO']), st(2)), k('TRIG', 'ip', P.S20, list(['HIT', 'RUN']), st(2)),
+        k('MORPH', 'ip', P.S21, v => v < 0.005 ? 'JUMP' : pct(v)), k('SWEEP', 'ip', P.S3, off(v => '+' + (12 * v * v).toFixed(1)))] },
+    ] },
+  { id: 'HALO', name: 'HALO', long: 'CHORD PADS · PROGRESSIONS', mono: true, chord: true, tie: true, base: 48, color: '#ffd84a',
+    pages: [
+      { id: 'CHORD', knobs: [k('CHORD', 'ip', P.A, list(HALO_SHAPES), st(12)), k('PROGRESS', 'ip', P.B, list(HALO_PROGS), st(36)), k('SPREAD', 'ip', P.C),
+        k('WAVE', 'ip', P.D, morph(HALO_WAVES)), k('BLOOM', 'ip', P.E, off(pct)), k('RELEASE', 'ip', P.DEC, v => sec(0.05 * Math.pow(160, v))),
+        k('HARMONY', 'ip', P.HARM, list(['FREE', 'PURE', 'LEAD']), st(3)), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
+      { id: 'VOICE', knobs: [k('SWELL', 'ip', P.HSWL, v => sec(0.01 * Math.pow(800, v))), k('GLIDE', 'ip', P.HGLD, off(v => sec(0.03 * Math.pow(100, v)))),
+        k('MODE', 'ip', P.HMOD, list(HALO_MODES), st(12)), k('INVERT', 'ip', P.HINV), k('DRIFT', 'ip', P.HDRF, off(pct)), k('AIR', 'ip', P.HAIR, off(pct)),
+        k('WIDE', 'ip', P.HWID, off(pct)), k('FAN', 'ip', P.S3, off(v => sec(0.02 * Math.pow(150, v))))] },
+      { id: 'TONE', knobs: [k('UNISON', 'ip', P.HUNI, off(pct)), k('SUB', 'ip', P.HSUB, off(pct)), k('CUT', 'ip', P.HCUT, v => v >= 0.995 ? 'OPEN' : pct(v)),
+        k('OPEN', 'ip', P.HOPN, off(pct)), k('VIBRATO', 'ip', P.HVIB, off(pct)), k('WARM', 'ip', P.HWRM, off(pct)), k('DETUNE', 'ip', P.GDTN, off(pct)), k('DROPOUT', 'ip', P.GDRP, off(pct))] },
+    ] },
+  { id: 'CHOIR', name: 'CHOIR', long: 'SUNG VOICE · ITS OWN SPACE', mono: true, tie: true, base: 60, color: '#fff2b0',
+    pages: [
+      { id: 'SING', knobs: [k('VOWEL', 'ip', P.A, morph(CHOIR_VOWELS)), k('GLIDE', 'ip', P.B, off(v => sec(0.03 * Math.pow(50, v)))), k('BREATH', 'ip', P.C, off(pct)),
+        k('VIBRATO', 'ip', P.D, off(v => Math.round(80 * v * v) + 'ct')), k('SINGERS', 'ip', P.E, v => (1 + 3 * v).toFixed(1)), k('RELEASE', 'ip', P.DEC, v => sec(0.05 * Math.pow(100, v))),
+        k('PARTS', 'ip', P.CPRT, list(CHOIR_PARTS), st(6)), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
+      { id: 'VOICE', knobs: [k('SWELL', 'ip', P.CSWL, v => sec(0.01 * Math.pow(300, v))), k('FORMANT', 'ip', P.CFRM, bip(100, '%'), { bip: true }), k('EFFORT', 'ip', P.CEFF),
+        k('VIB RATE', 'ip', P.CVRT, v => (3 + 5 * v).toFixed(1) + 'Hz'), k('SCOOP', 'ip', P.CSCP, off(pct)), k('DRIFT', 'ip', P.CDRF, off(pct)),
+        k('SPACE', 'ip', P.CSPC, off(pct)), k('SHIMMER', 'ip', P.CSHM, list(CHOIR_SHIMS), st(4))] },
+      { id: 'SPACE', knobs: [k('MIX', 'ip', P.CSPC, off(pct)), k('SIZE', 'ip', P.CSIZ), k('DECAY', 'ip', P.CDCY), k('DAMP', 'ip', P.CDMP),
+        k('MOVE', 'ip', P.CMOD), k('SHIMMER', 'ip', P.CSHM, list(CHOIR_SHIMS), st(4)), k('PRE', 'ip', P.CPRE, v => Math.round(v * 200) + 'ms'), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
+    ] },
+  { id: 'TAURUS', name: 'TAURUS', long: 'BASS PEDALS · LADDER', mono: true, base: 36, color: '#ff8a00',
+    pages: [
+      { id: 'BASS', knobs: [k('VOICE', 'kp', 0, list(['TAURUS', 'BASS', 'TUBA', 'TRI', 'SHARK', 'SAW', 'SQUARE', 'WIDE', 'NARROW']), st(9)),
+        k('BEAT', 'kp', 1, v => v < 0.005 ? 'LOCKED' : Math.round(50 * v * v) + 'ct'), k('MIX', 'kp', 2, v => v < 0.5 ? 'B ' + Math.round(v * 200) + '%' : v < 0.505 ? 'A=B' : 'HOT ' + Math.round((v - 0.5) * 200) + '%'),
+        k('CUTOFF', 'kp', 3, v => hz(30 * Math.pow(2, v * 8.5))), k('EMPHASIS', 'kp', 4), k('CONTOUR', 'kp', 5, v => v < 0.49 ? 'SWELL' : v > 0.51 ? Math.round((v - 0.5) * 14) + 'oct' : 'OFF', { bip: true }),
+        k('DECAY', 'kp', 6, v => sec(0.05 * Math.pow(2, v * 5.807))), k('GLIDE', 'kp', 7, off(v => sec(0.5 * v * v)))] },
+    ] },
+  { id: 'MUTANT', name: 'MUTANT', long: 'CHAOTIC FM · FOLDER', base: 60, color: '#ff3b2f',
+    pages: [
+      { id: 'FM', knobs: [k('RATIO', 'kp', 0, list(['1:1', '1:2', '2:1', '2:3', '3:1', '1:3', '½:1', '1½:3', '2:5', '3½:7', '√2:2', 'e:√2', '.71:π', '4.2:½', '5.2:7.4', '11:.27']), st(16)),
+        k('INDEX', 'kp', 1), k('CHAOS', 'kp', 2, off(pct)), k('FOLD', 'kp', 3, off(pct)), k('MOTION', 'kp', 4, off(pct)), k('BITE', 'kp', 5, off(pct)),
+        k('DECAY', 'kp', 6, v => v >= 0.98 ? 'HOLD' : sec(0.03 * Math.pow(200, v))), k('MUTATE', 'kp', 7, off(pct))] },
+      { id: 'MORE', knobs: [k('ATTACK', 'kp', 8, v => sec(0.0008 + 0.4 * v * v)), k('SPREAD', 'kp', 9, off(pct))] },
+    ] },
+  { id: 'REPLIK8', name: 'REPLIK8', long: 'SAMPLER · ALIASING · FILTERS', base: 60, color: '#e4e4e0', sampler: true,
+    pages: [
+      { id: 'SAMPLE', knobs: [k('TUNE', 'kp', 1, tune, { bip: true }), k('START', 'kp', 2), k('LOOP', 'kp', 3, list(['OFF', 'LOOP']), st(2)), k('ALIASING', 'kp', 4, off(pct)),
+        k('ATTACK', 'kp', 5, v => sec(0.0005 + 0.8 * v * v)), k('DECAY', 'kp', 6, v => v >= 0.98 ? 'HOLD' : sec(0.02 * Math.pow(300, v))), k('DIRECTION', 'kp', 7, list(['FWD', 'REV']), st(2)),
+        k('FILTER', 'kp', 8, list(['OFF', 'MOOG', 'MS-20', 'SEM', 'OSCAR', 'WASP', 'POLIVOKS']), st(7))] },
+      { id: 'FILTER', knobs: [k('FILTER', 'kp', 8, list(['OFF', 'MOOG', 'MS-20', 'SEM', 'OSCAR', 'WASP', 'POLIVOKS']), st(7)), k('CUTOFF', 'kp', 9, v => hz(20 * Math.pow(2, v * 10))),
+        k('RESO', 'kp', 10), k('ENV', 'kp', 11, bip(7, 'oct'), { bip: true }), k('ENV DEC', 'kp', 12, v => sec(0.01 * Math.pow(300, v))), k('DRIVE', 'kp', 13, off(pct)),
+        k('TYPE', 'kp', 14, list(['LP', 'BP', 'HP', 'NOTCH']), st(4))] },
+    ] },
+];
+export const machineOf = id => MACHINES.find(m => m.id === id) || MACHINES[0];
+export const MACHINE_INDEX = Object.fromEntries(MACHINES.map((m, i) => [m.id, i]));
+export const EP_LABELS = { EP_FAM, EP_NAMES };
+
+// the strip, on every machine: its two pages
+export const STRIP = { CUT: 0, RES: 1, FTYP: 2, DRV: 3, VOL: 4, PAN: 5, DLY: 6, REV: 7, DUCK: 8, MUTE: 9, QUANT: 10 };
+export const STRIP_PAGES = [
+  { id: 'TRACK', knobs: [k('CUTOFF', 'st', STRIP.CUT, v => hz(20 * Math.pow(2, v * 9.9658))), k('RESO', 'st', STRIP.RES), k('TYPE', 'st', STRIP.FTYP, list(['LP', 'BP', 'HP']), st(3)),
+    k('DRIVE', 'st', STRIP.DRV, off(pct)), k('OCTAVE', 'tr', 'oct', v => { const o = Math.round(v * 6) - 3; return (o > 0 ? '+' : '') + o; }, st(7)),
+    k('DUCK', 'st', STRIP.DUCK, off(pct)), k('DELAY', 'st', STRIP.DLY, off(pct)), k('REVERB', 'st', STRIP.REV, off(pct))] },
+  { id: 'MIX', knobs: [k('LEVEL', 'st', STRIP.VOL), k('PAN', 'st', STRIP.PAN, v => { const x = Math.round((v - 0.5) * 200); return x === 0 ? 'C' : (x < 0 ? 'L' : 'R') + Math.abs(x); }, { bip: true }),
+    k('DELAY', 'st', STRIP.DLY, off(pct)), k('REVERB', 'st', STRIP.REV, off(pct)), k('DUCK', 'st', STRIP.DUCK, off(pct)),
+    k('IN SCALE', 'st', STRIP.QUANT, list(['FREE', 'SCALE']), st(2))] },
+];
+export const STRIP_DEFAULT = [1, 0.1, 0, 0, 0.8, 0.5, 0, 0, 0, 0, 1];
+
+// the project's settings (core kv_engine.cpp Global, in order)
+export const G = { BPM: 0, SWING: 1, DTIME: 2, DFB: 3, DTONE: 4, DWIDTH: 5, RALGO: 6, RTIME: 7, RSIZE: 8, RDAMP: 9, RMOD: 10,
+  DKSRC: 11, DKMODE: 12, DKATK: 13, DKREL: 14, CON: 15, CIN: 16, CATK: 17, CREL: 18, CRATIO: 19, CMIX: 20, COUT: 21,
+  DRON: 22, DRMODEL: 23, DRAMT: 24, DRMIX: 25, CLIP: 26, LON: 27, LCEIL: 28, LREL: 29, LDRV: 30, VOL: 31, QSRC: 32 };
+export const G_DEFAULT = [120, 0, 0.55, 0.4, 0.4, 0.7, 0.5, 0.45, 0.6, 0.45, 0.3, 0, 1, 0.1, 0.35, 1, 0.15, 0.45, 0.35, 0.25, 1, 0.5,
+  0, 0.1875, 0.2, 0.5, 0.1, 1, 0.975, 0.4, 0, 0.82, 0];
+const trk = ['OFF', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
+const g = (label, key, fmt = pct, more = {}) => ({ label, src: 'g', key, fmt, ...more });
+export const MASTER_PAGES = [
+  { id: 'DUCK', knobs: [g('SOURCE', G.DKSRC, list(trk), st(9)), g('MODE', G.DKMODE, list(['AUDIO', 'TRIG']), st(2)), g('ATTACK', G.DKATK, v => Math.round(1 + 30 * v) + 'ms'),
+    g('RELEASE', G.DKREL, v => Math.round(30 + 600 * v) + 'ms'), g('FOLLOW', G.QSRC, list(trk), st(9))] },
+  { id: 'COMP', knobs: [g('COMP', G.CON, list(['OFF', 'ON']), st(2)), g('INPUT', G.CIN, v => '+' + (v * 30).toFixed(1) + 'dB'), g('ATTACK', G.CATK, v => { const t = 0.05 * Math.pow(600, v); return t < 1 ? Math.round(t * 1000) + 'µs' : t.toFixed(1) + 'ms'; }),
+    g('RELEASE', G.CREL, v => sec(0.05 * Math.pow(70, v))), g('RATIO', G.CRATIO, list(['OFF', '1:1', '2:1', '3:1', '4:1', '6:1', 'OPTO', '20:1', 'NUKE', 'BRIT']), st(10)),
+    g('MIX', G.CMIX), g('OUTPUT', G.COUT, bip(12, 'dB'), { bip: true }), g('CLIP', G.CLIP, off(pct))] },
+  { id: 'LIMIT', knobs: [g('LIMITER', G.LON, list(['OFF', 'ON']), st(2)), g('CEILING', G.LCEIL, v => (-12 + 12 * v).toFixed(1) + 'dB'), g('RELEASE', G.LREL, v => Math.round(10 * Math.pow(100, v)) + 'ms'),
+    g('PUSH', G.LDRV, v => '+' + (12 * v).toFixed(1) + 'dB'), g('DRIVE', G.DRON, list(['OFF', 'ON']), st(2)),
+    g('CIRCUIT', G.DRMODEL, list(['OFF', 'TAPE', 'PREAMP', 'TRIODE', 'PENTODE', 'TRANSISTOR', 'DIODE', 'BENT']), st(8)), g('AMOUNT', G.DRAMT), g('VOLUME', G.VOL)] },
+  { id: 'DELAY', knobs: [g('TIME', G.DTIME, list(['1/32', '1/16T', '1/16', '1/8T', '3/32', '1/8', '3/16', '1/4', '3/8', '1/2']), st(10)), g('FEEDBACK', G.DFB),
+    g('TONE', G.DTONE, v => v < 0.48 ? 'DARK' : v > 0.52 ? 'THIN' : 'FLAT', { bip: true }), g('PING-PONG', G.DWIDTH)] },
+  { id: 'REVERB', knobs: [g('TYPE', G.RALGO, list(['ROOM', 'HALL', 'SPACE']), st(3)), g('TIME', G.RTIME), g('SIZE', G.RSIZE), g('DAMP', G.RDAMP), g('MOVE', G.RMOD)] },
+];
+
+// a fresh track of a machine: its settings as the machine's first sound has them
+export function machineDefaults(id) {
+  const m = machineOf(id);
+  if (IMPAKT_DEFAULTS[id]) return { ip: { ...IMPAKT_DEFAULTS[id] }, kp: [] };
+  if (id === 'TAURUS') return { ip: {}, kp: [0.5 / 9, 0.35, 0.5, 0.3, 0.25, 0.78, 0.55, 0] };
+  if (id === 'MUTANT') return { ip: {}, kp: [0.28, 0.45, 0.2, 0.15, 0.25, 0.35, 0.45, 0.25, 0.0, 0.3] };
+  if (id === 'REPLIK8') return { ip: {}, kp: [0, 0.5, 0, 0, 0, 0, 0.98, 0, 0, 1, 0.1, 0.5, 0.3, 0, 0, 0] };
+  return { ip: {}, kp: [] };
+}
+
+// the sounds of KOLLEKTIV's own machines (IMPAKT's come from its factory presets)
+export const OWN_PRESETS = {
+  TAURUS: [
+    { name: 'TAURUS ROAR', kp: [0.5 / 9, 0.35, 0.5, 0.3, 0.25, 0.78, 0.55, 0] },
+    { name: 'PLUCKED BASS', kp: [1.5 / 9, 0.1, 0.5, 0.22, 0.35, 0.85, 0.3, 0] },
+    { name: 'TUBA SUB', kp: [2.5 / 9, 0.2, 0.45, 0.18, 0.1, 0.62, 0.6, 0.15] },
+    { name: 'ACID SAW', kp: [5.5 / 9, 0.05, 0.75, 0.12, 0.72, 0.92, 0.35, 0.22] },
+    { name: 'SQUARE GROWL', kp: [6.5 / 9, 0.3, 0.8, 0.28, 0.5, 0.8, 0.45, 0.05] },
+    { name: 'SHARK GLIDE', kp: [4.5 / 9, 0.4, 0.55, 0.35, 0.3, 0.7, 0.6, 0.45] },
+    { name: 'NARROW BUZZ', kp: [8.5 / 9, 0.25, 0.65, 0.42, 0.4, 0.6, 0.5, 0.1] },
+    { name: 'SWELL PEDAL', kp: [0.5 / 9, 0.5, 0.5, 0.35, 0.3, 0.2, 0.7, 0.2] },
+  ],
+  MUTANT: [
+    { name: 'GROWL', kp: [0.28, 0.45, 0.2, 0.15, 0.25, 0.35, 0.45, 0.25, 0, 0.3] },
+    { name: 'GLASS BELL', kp: [0.72, 0.4, 0, 0, 0.15, 0.2, 0.6, 0.1, 0, 0.4] },
+    { name: 'CHAOS LEAD', kp: [0.1, 0.55, 0.6, 0.3, 0.4, 0.25, 0.98, 0.2, 0.05, 0.5] },
+    { name: 'METAL HIT', kp: [0.9, 0.7, 0.35, 0.2, 0, 0.8, 0.25, 0.4, 0, 0.2] },
+    { name: 'FOLD BASS', kp: [0.03, 0.3, 0.1, 0.6, 0.1, 0.5, 0.4, 0.1, 0, 0.1] },
+    { name: 'SCREAMER', kp: [0.4, 0.8, 0.85, 0.5, 0.6, 0.4, 0.98, 0.6, 0.1, 0.8] },
+    { name: 'MUTATING PLUCK', kp: [0.55, 0.5, 0.25, 0.2, 0.3, 0.6, 0.35, 0.85, 0, 0.3] },
+    { name: 'DX PAD', kp: [0.16, 0.25, 0.05, 0, 0.5, 0, 0.98, 0.15, 0.45, 0.7] },
+  ],
+};
+
+// a project's colours for its people (a nickname's)
+export const PEOPLE_COLORS = ['#ffb000', '#ff3b2f', '#4fd1ff', '#b48cff', '#7dff6a', '#ff7ac8', '#ffe14d', '#ffffff'];

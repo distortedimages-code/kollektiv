@@ -1,0 +1,44 @@
+# KOLLEKTIV
+
+**Make music together, one riff at a time.**
+
+Start a jam, send the link, take turns. Whoever opens it picks a nickname and adds their part, and every **SEND** lands on a shared timeline. Any version is one tap away: go back to an earlier riff, build on it, send it again.
+
+▶ **Play: https://distortedimages-code.github.io/kollektiv/**
+
+Built for the phone first: one big grid that does everything.
+
+- **MACH**: pick a machine for each of the eight tracks, then one of its sounds.
+- **SEQ**: draw notes step by step (16, 32 or 64 steps). Drag right to stretch a note, hold it to set its velocity and length.
+- **KEYS**: play the grid like an instrument, or the sixteen pads of a kit. Turn on **REC** to record into the loop.
+- **SOUND**: eight encoders a page, for the machine and its track (filter, drive, octave, ducking, sends).
+- **MIX**: levels and mutes, plus the master section: sidechain ducking, a compressor, drive, a limiter, delay and reverb, all saved with the project.
+
+Every note stays in the jam's key and scale. Change the scale and the whole jam moves with it.
+
+## The machines
+
+| | |
+|---|---|
+| **EPROM** | An analogue oscillator clocking an 8-bit ROM of 512 waves: stairs, bit taps, sync, scans. |
+| **HALO** | Chord pads that build themselves in the scale, with progressions that move on each note. |
+| **CHOIR** | A sung voice, from one singer up to four, with harmony parts and its own vast space. |
+| **TAURUS** | A thick monophonic bass with two beating saws, a transistor ladder and a falling contour. |
+| **MUTANT** | Three operators in a loop that tips into chaos, a wavefolder, and a mutation on every note. |
+| **REPLIK8** | A sampler with two factory kits or your own samples, a tunable aliasing character and six analog filter models. |
+
+EPROM, HALO and CHOIR come from [IMPAKT](https://github.com/distortedimages-code/IMPAKT), TAURUS from [MIFM1](https://github.com/distortedimages-code/MIFM1), and the sampler from [REPLIK8](https://github.com/distortedimages-code/REPLIKANT). The engine is C++ compiled to WebAssembly (`core/`). The page is plain JavaScript (`web/src/`). The jams live in Supabase.
+
+## Building
+
+```sh
+tools/build_wasm.sh     # core/ → web/kollektiv.wasm (clang, wasm32-wasi, the wasi-sdk 25 sysroot)
+tools/build_web.sh      # web/src/ → web/kollektiv.js (esbuild)
+node tools/render_test.mjs   # renders every machine offline: levels, NaNs, CPU
+```
+
+`tools/make_presets.mjs` and `tools/make_kits.mjs` regenerate the factory sounds and kits from an IMPAKT checkout.
+
+## Licence
+
+GPL-3.0 (see `LICENSE`). The MIFM1 and fm1-base files in `core/mifm1/` are MPL-2.0.

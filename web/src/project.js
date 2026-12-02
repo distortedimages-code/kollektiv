@@ -1,0 +1,107 @@
+// KOLLEKTIV — a jam's state (what a version stores): its tempo and scale, the master, eight tracks (a machine, its
+// settings, its strip, its steps, who touched it last), the samples it uses. Plain JSON.
+import { MACHINES, machineOf, machineDefaults, STRIP_DEFAULT, G_DEFAULT, G, KITS, scaleOf, scaleMask, MACHINE_INDEX,
+  IMPAKT_PRESETS, OWN_PRESETS } from './defs.js';
+
+export const NT = 8;
+export const LENS = [16, 32, 64];
+
+export function newTrack(mid, preset) {
+  const d = machineDefaults(mid);
+  const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), oct: 0, len: 16, steps: {}, smp: [], by: null, c: null };
+  if (mid === 'REPLIK8') { t.smp = KITS.CLASSIC.map(p => 'kit:' + p.file); t.kit = 'CLASSIC'; t.kp[15] = 1; }
+  if (preset) applyPreset(t, preset);
+  return t;
+}
+
+// a machine's sounds: IMPAKT's presets for its machines, KOLLEKTIV's own for the others
+export function presetsOf(mid) {
+  if (IMPAKT_PRESETS[mid]) return IMPAKT_PRESETS[mid];
+  return OWN_PRESETS[mid] || [];
+}
+export function applyPreset(t, p) {
+  if (!p) return;
+  if (p.ip) { t.ip = { ...t.ip, ...p.ip }; }
+  if (p.kp) { for (let i = 0; i < p.kp.length; i++) t.kp[i] = p.kp[i]; }
+  if (p.st) {
+    const s = t.st;
+    if ('cut' in p.st) s[0] = p.st.cut; if ('res' in p.st) s[1] = p.st.res; if ('ftyp' in p.st) s[2] = (p.st.ftyp + 0.5) / 3;
+    if ('drv' in p.st) s[3] = p.st.drv; if ('rev' in p.st) s[7] = p.st.rev; if ('dly' in p.st) s[6] = p.st.dly;
+  }
+  t.preset = p.name;
+}
+
+// a new jam: a beat to start from, and the other machines waiting
+export function newProject(name) {
+  const tracks = [
+    newTrack('REPLIK8'), newTrack('TAURUS', OWN_PRESETS.TAURUS[0]), newTrack('EPROM', IMPAKT_PRESETS.EPROM[0]),
+    newTrack('HALO', IMPAKT_PRESETS.HALO[0]), newTrack('CHOIR', IMPAKT_PRESETS.CHOIR[0]), newTrack('MUTANT', OWN_PRESETS.MUTANT[0]),
+    newTrack('REPLIK8'), newTrack('EPROM', IMPAKT_PRESETS.EPROM.find(p => p.name === 'PERC SCAN') || IMPAKT_PRESETS.EPROM[1]),
+  ];
+  // the starting beat: a kick on the quarters, a hat on the off-beats
+  const d = tracks[0];
+  for (const s of [0, 4, 8, 12]) d.steps[s] = [[0, 0.95, 1]];
+  for (const s of [2, 6, 10, 14]) d.steps[s] = [[4, 0.6, 1]];
+  // the second kit: WARPED
+  const w = tracks[6]; w.smp = KITS.WARPED.map(p => 'kit:' + p.file); w.kit = 'WARPED';
+  // the kick's track (1) ducks the bass, the chords, the voice
+  tracks[1].st[8] = 0.35; tracks[3].st[8] = 0.5; tracks[4].st[8] = 0.3;
+  const g = G_DEFAULT.slice();
+  g[G.DKSRC] = (1 + 0.5) / 9;           // (the kick's track ducks the others, if they ask)
+  return { v: 1, name: name || 'UNTITLED JAM', bpm: 120, swing: 0, root: 9, scale: 'MINOR', g, tracks, samples: {} };
+}
+
+export const clone = s => JSON.parse(JSON.stringify(s));
+
+// what the timeline shows of a version
+export function summary(s) {
+  return { bpm: s.bpm, root: s.root, scale: s.scale, name: s.name,
+    tracks: s.tracks.map(t => ({ m: t.m, n: Object.values(t.steps).reduce((a, x) => a + x.length, 0), c: t.c || null, by: t.by || null, mute: t.st[9] >= 0.5 })) };
+}
+
+// what the sequencer plays of a track
+export function seqTrack(s, i) {
+  const t = s.tracks[i], m = machineOf(t.m);
+  return { m: MACHINE_INDEX[t.m], base: m.base, oct: t.oct, len: t.len, kit: t.m === 'REPLIK8' && t.kp[15] >= 0.5, mono: !!m.mono, tie: !!m.tie,
+    mute: t.st[9] >= 0.5, steps: t.steps };
+}
+export function songMsg(s, withTracks = true) {
+  const sc = scaleOf(s.scale);
+  return { type: 'song', bpm: s.bpm, swing: s.swing, root: s.root, iv: sc.iv, mask: scaleMask(s.root, sc.iv),
+    tracks: withTracks ? s.tracks.map((_, i) => seqTrack(s, i)) : undefined };
+}
+// everything the engine must be told of a track (its machine first)
+export function trackBulk(s, i) {
+  const t = s.tracks[i], L = [['m', i, 0, MACHINE_INDEX[t.m]]];
+  for (const k in t.ip) L.push(['ip', i, +k, t.ip[k]]);
+  t.kp.forEach((v, k) => L.push(['kp', i, k, v]));
+  t.st.forEach((v, k) => L.push(['st', i, k, v]));
+  return L;
+}
+export function globalBulk(s) { return s.g.map((v, k) => ['g', 0, k, k === 0 ? s.bpm : v]); }
+
+// the steps' notes: [deg, vel, len]
+export function notesAt(t, step) { return t.steps[step] || []; }
+export function toggleNote(t, step, deg, mono, vel = 0.85, len = 1) {
+  const L = (t.steps[step] || []).slice();
+  const i = L.findIndex(n => n[0] === deg);
+  if (i >= 0) L.splice(i, 1);
+  else { if (mono) L.length = 0; L.push([deg, vel, len]); }
+  if (L.length) t.steps[step] = L; else delete t.steps[step];
+  return i < 0;
+}
+export function setNote(t, step, deg, vel, len, mono) {
+  const L = (t.steps[step] || []).filter(n => n[0] !== deg && !mono);
+  L.push([deg, vel, len]);
+  t.steps[step] = L;
+}
+// a new length: shorter cuts, longer repeats what there is
+export function setLength(t, len) {
+  const old = t.len;
+  if (len > old) for (let s = old; s < len; s++) { const src = t.steps[s % old]; if (src) t.steps[s] = src.map(n => n.slice()); }
+  else for (const k of Object.keys(t.steps)) if (+k >= len) delete t.steps[k];
+  t.len = len;
+}
+
+export const randomId = () => { const a = 'abcdefghijkmnpqrstuvwxyz23456789'; let s = ''; for (let i = 0; i < 10; i++) s += a[Math.floor(Math.random() * a.length)]; return s; };
+export { MACHINES };
