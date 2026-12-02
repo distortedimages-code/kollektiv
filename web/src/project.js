@@ -8,7 +8,7 @@ export const LENS = [16, 32, 64];
 
 export function newTrack(mid, preset) {
   const d = machineDefaults(mid);
-  const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), oct: 0, len: 16, steps: {}, smp: [], by: null, c: null };
+  const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), oct: 0, len: 16, steps: {}, locks: {}, smp: [], by: null, c: null };
   if (mid === 'REPLIK8') { t.smp = KITS.CLASSIC.map(p => 'kit:' + p.file); t.kit = 'CLASSIC'; t.kp[15] = 1; }
   if (preset) applyPreset(t, preset);
   return t;
@@ -62,8 +62,11 @@ export function summary(s) {
 // what the sequencer plays of a track
 export function seqTrack(s, i) {
   const t = s.tracks[i], m = machineOf(t.m);
+  // (the p-locks as the worklet takes them: a step's list of [src, key, value])
+  const locks = {};
+  for (const [st, L] of Object.entries(t.locks || {})) locks[st] = Object.entries(L).map(([k, v]) => { const [src, key] = k.split(':'); return [src, +key, v]; });
   return { m: MACHINE_INDEX[t.m], base: m.base, oct: t.oct, len: t.len, kit: t.m === 'REPLIK8' && t.kp[15] >= 0.5, mono: !!m.mono, tie: !!m.tie,
-    mute: t.st[9] >= 0.5, steps: t.steps };
+    mute: t.st[9] >= 0.5, steps: t.steps, locks };
 }
 export function songMsg(s, withTracks = true) {
   const sc = scaleOf(s.scale);
@@ -87,7 +90,7 @@ export function toggleNote(t, step, deg, mono, vel = 0.85, len = 1) {
   const i = L.findIndex(n => n[0] === deg);
   if (i >= 0) L.splice(i, 1);
   else { if (mono) L.length = 0; L.push([deg, vel, len]); }
-  if (L.length) t.steps[step] = L; else delete t.steps[step];
+  if (L.length) t.steps[step] = L; else { delete t.steps[step]; if (t.locks) delete t.locks[step]; }
   return i < 0;
 }
 export function setNote(t, step, deg, vel, len, mono) {
@@ -98,10 +101,23 @@ export function setNote(t, step, deg, vel, len, mono) {
 // a new length: shorter cuts, longer repeats what there is
 export function setLength(t, len) {
   const old = t.len;
-  if (len > old) for (let s = old; s < len; s++) { const src = t.steps[s % old]; if (src) t.steps[s] = src.map(n => n.slice()); }
-  else for (const k of Object.keys(t.steps)) if (+k >= len) delete t.steps[k];
+  t.locks = t.locks || {};
+  if (len > old) for (let s = old; s < len; s++) {
+    const src = t.steps[s % old]; if (src) t.steps[s] = src.map(n => n.slice());
+    const lk = t.locks[s % old]; if (lk) t.locks[s] = { ...lk };
+  }
+  else { for (const k of Object.keys(t.steps)) if (+k >= len) delete t.steps[k]; for (const k of Object.keys(t.locks)) if (+k >= len) delete t.locks[k]; }
   t.len = len;
 }
+
+// p-locks: a step's own value for a knob, as long as its note sounds (until the track's next note), Elektron's way
+export const LOCKABLE = k => (k.src === 'ip' || k.src === 'kp' || (k.src === 'st' && k.key !== 9 && k.key !== 10));
+export const lockKey = k => k.src + ':' + k.key;
+export function getLock(t, step, k) { const L = t.locks && t.locks[step]; return L ? L[lockKey(k)] : undefined; }
+export function setLock(t, step, k, v) { t.locks = t.locks || {}; (t.locks[step] = t.locks[step] || {})[lockKey(k)] = v; }
+export function clearLock(t, step, k) { const L = t.locks && t.locks[step]; if (!L) return; delete L[lockKey(k)]; if (!Object.keys(L).length) delete t.locks[step]; }
+export function clearLocks(t, step) { if (t.locks) delete t.locks[step]; }
+export const hasLocks = (t, step) => !!(t.locks && t.locks[step] && Object.keys(t.locks[step]).length);
 
 export const randomId = () => { const a = 'abcdefghijkmnpqrstuvwxyz23456789'; let s = ''; for (let i = 0; i < 10; i++) s += a[Math.floor(Math.random() * a.length)]; return s; };
 export { MACHINES };

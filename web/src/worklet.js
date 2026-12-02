@@ -32,6 +32,12 @@ class Kollektiv extends AudioWorkletProcessor {
     this.reportEvery = Math.round(sampleRate / 30); this.reportIn = 0;
     this.sel = 0;
     this.held = new Map();     // live keys held: id -> { t, midi, deg, at (step), atPos }
+    // p-locks: each track's settings as the page set them (base), the locks its last note applied (active), and, for a
+    // step heard on its own (the step's sheet), when its locks let go
+    this.base = Array.from({ length: 8 }, () => new Map());
+    this.active = Array.from({ length: 8 }, () => new Map());
+    this.auditionEnd = new Array(8).fill(-1);
+    this.frames = 0;
     this.port.onmessage = e => this.msg(e.data);
     if (this.ok) this.port.postMessage({ type: 'ready', sr: sampleRate });
   }
@@ -48,13 +54,14 @@ class Kollektiv extends AudioWorkletProcessor {
       case 'track': this.tracks[d.t] = d.track; break;
       case 'machine': x.kv_set_machine(d.t, d.m); break;
       case 'p':
-        if (d.src === 'ip') x.kv_set_ip(d.t, d.key, d.v);
-        else if (d.src === 'kp') x.kv_set_kp(d.t, d.key, d.v);
-        else if (d.src === 'st') x.kv_set_st(d.t, d.key, d.v);
-        else if (d.src === 'g') x.kv_set_g(d.key, d.v);
+        if (d.src === 'g') { x.kv_set_g(d.key, d.v); break; }
+        this.base[d.t].set(d.src + ':' + d.key, d.v);
+        // (a knob a lock holds: the lock goes on being heard until the track's next note)
+        if (!this.active[d.t].has(d.src + ':' + d.key)) this.set(d.t, d.src, d.key, d.v);
         break;
       case 'bulk':                       // a whole track's or project's settings at once: [[src, t, key, v], ...]
         for (const [src, t, key, v] of d.list) {
+          if (src === 'ip' || src === 'kp' || src === 'st') { this.base[t].set(src + ':' + key, v); this.active[t].delete(src + ':' + key); }
           if (src === 'ip') x.kv_set_ip(t, key, v); else if (src === 'kp') x.kv_set_kp(t, key, v);
           else if (src === 'st') x.kv_set_st(t, key, v); else if (src === 'g') x.kv_set_g(key, v);
           else if (src === 'm') x.kv_set_machine(t, v); else if (src === 'slot') x.kv_set_slot(t, key, v);
@@ -69,12 +76,13 @@ class Kollektiv extends AudioWorkletProcessor {
       }
       case 'play':
         if (d.on && !this.playing) { this.pos = 0; this.step = 0; this.nextAt = 0; this.skip = {}; }
-        if (!d.on && this.playing) x.kv_all_off();
+        if (!d.on && this.playing) { x.kv_all_off(); for (let t = 0; t < 8; t++) this.locks(t, null); }
         this.playing = !!d.on;
         x.kv_transport(this.playing ? 1 : 0);
         break;
       case 'key': {                      // a key on the KEYS grid: on / off
         if (d.on) {
+          if (!this.playing && this.active[d.t].size) this.locks(d.t, null);
           x.kv_note_on(d.t, d.midi, d.vel, 0, 1);
           this.held.set(d.id, { t: d.t, midi: d.midi, deg: d.deg, vel: d.vel, at: this.recStep(d.t), atPos: this.pos });
           if (this.rec && this.rec.t === d.t && this.playing) {
@@ -98,9 +106,29 @@ class Kollektiv extends AudioWorkletProcessor {
       case 'rec': this.rec = d.on ? { t: d.t } : null; break;
       case 'sel': this.sel = d.t; break;
       case 'solo': this.solo = d.t; break;
-      case 'audition': x.kv_note_on(d.t, d.midi, d.vel, d.hold, 0); break;
+      case 'audition':
+        if (!this.playing) { this.locks(d.t, d.locks || null); this.auditionEnd[d.t] = d.locks ? this.frames + (d.hold + 0.8) * sampleRate : -1; }
+        if (d.notes) for (const [midi, vel] of d.notes) x.kv_note_on(d.t, midi, vel, d.hold, 0);
+        else x.kv_note_on(d.t, d.midi, d.vel, d.hold, 0);
+        break;
       case 'alloff': x.kv_all_off(); break;
     }
+  }
+
+  set(t, src, key, v) {
+    const x = this.x;
+    if (src === 'ip') x.kv_set_ip(t, key, v); else if (src === 'kp') x.kv_set_kp(t, key, v); else if (src === 'st') x.kv_set_st(t, key, v);
+  }
+  // a note's locks: what the last note locked and this one does not goes back to the page's value, then this one's
+  locks(t, list) {
+    const act = this.active[t], now = new Map();
+    if (list) for (const [src, key, v] of list) now.set(src + ':' + key, [src, key, v]);
+    for (const k of act.keys()) if (!now.has(k)) {
+      const b = this.base[t].get(k); const [src, key] = k.split(':');
+      if (b !== undefined) this.set(t, src, +key, b);
+    }
+    act.clear();
+    for (const [k, [src, key, v]] of now) { this.set(t, src, key, v); act.set(k, 1); }
   }
 
   stepLen() { return sampleRate * 60 / Math.max(20, this.bpm) / 4; }
@@ -120,6 +148,7 @@ class Kollektiv extends AudioWorkletProcessor {
       const ts = s % tr.len;
       const notes = tr.steps[ts];
       if (!notes || !notes.length) continue;
+      this.locks(t, tr.locks && tr.locks[ts]);
       for (const [deg, vel, len] of notes) {
         const key = t + ':' + ts + ':' + deg;
         if (this.skip[key]) { delete this.skip[key]; continue; }
@@ -156,10 +185,12 @@ class Kollektiv extends AudioWorkletProcessor {
         this.pos += m;
       }
       x.kv_process(m);
+      this.frames += m;
       const mem = x.memory.buffer;
       L.set(new Float32Array(mem, x.kv_out_l(), m), off);
       R.set(new Float32Array(mem, x.kv_out_r(), m), off);
     }
+    if (!this.playing) for (let t = 0; t < 8; t++) if (this.auditionEnd[t] >= 0 && this.frames > this.auditionEnd[t]) { this.auditionEnd[t] = -1; this.locks(t, null); }
     this.reportIn -= n;
     if (this.reportIn <= 0) {
       this.reportIn = this.reportEvery;

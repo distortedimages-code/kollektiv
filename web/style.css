@@ -97,6 +97,7 @@ input { font: inherit; }
 .cell.key.down { background: var(--amber); border-color: var(--amber); }
 .cell.key.down small { color: #000; }
 .cell.key.scale2 small { color: var(--dim); }
+.cell.lk::after { content: ''; position: absolute; right: 2px; top: 2px; width: 7px; height: 7px; background: var(--red); }
 .cell .vel { position: absolute; left: 0; bottom: 0; height: 3px; background: #000; opacity: .5; }
 
 /* the kit's pads: 4 x 4 */
@@ -122,17 +123,22 @@ input { font: inherit; }
 .chip.on i { color: #000; }
 
 /* the SOUND page: eight encoders */
-.knobs { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(2, 1fr); gap: 6px; touch-action: none; }
-.knob { position: relative; border: 2px solid var(--frame); background: #050505; display: flex; flex-direction: column; align-items: center; justify-content: center; touch-action: none; }
-.knob canvas { width: 100%; flex: 1; min-height: 0; }
-.knob b { font: 700 9px var(--silk); color: var(--dim); letter-spacing: 1px; margin-top: 2px; }
-.knob span { font: 22px var(--vt); color: var(--amber); line-height: 20px; margin-bottom: 4px; white-space: nowrap; max-width: 100%; overflow: hidden; }
+.knobs { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(4, minmax(0, 1fr)); gap: 6px; touch-action: none; padding-bottom: 6px; }
+.knob { position: relative; min-height: 0; border: 2px solid var(--frame); background: #050505; display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 4px; touch-action: none; overflow: hidden; }
+.knob .dial { position: relative; flex: none; height: 100%; max-height: 92px; aspect-ratio: 1 / 1; }
+.knob .dial canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.knob .kt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.knob b { font: 700 10px var(--silk); color: var(--dim); letter-spacing: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.knob span { font: 26px var(--vt); color: var(--amber); line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .knob.act { border-color: var(--amber); } .knob.act b { color: var(--amber); }
-.knob.empty { border-style: dashed; border-color: #1a1a1a; }
+.knob.locked { border-color: var(--red); } .knob.locked span { color: var(--red); }
+.knob.locked b::before { content: '■ '; color: var(--red); }
+.knob.empty { border-style: dashed; border-color: #161616; }
+@media (min-width: 640px) { .knobs { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); } }
 
 /* the MIX page */
 .mix { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
-.faders { flex: 1 1 38%; min-height: 110px; display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; touch-action: none; }
+.faders { flex: 1 1 35%; min-height: 100px; display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; touch-action: none; }
 .fader { position: relative; border: 2px solid var(--frame); background: #050505; display: flex; flex-direction: column; overflow: hidden; }
 .fader .fill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--amberdim); }
 .fader .cap { position: absolute; left: 0; right: 0; height: 4px; background: var(--amber); }
@@ -140,7 +146,8 @@ input { font: inherit; }
 .fader b { position: relative; z-index: 1; font: 700 10px var(--silk); color: var(--grey); text-align: center; margin-top: 3px; }
 .fader .mut { position: relative; z-index: 1; margin: auto 3px 3px; height: 22px; font: 700 8px var(--silk); border: 2px solid var(--frame); background: #000; }
 .fader .mut.on { background: var(--red); border-color: var(--red); color: #000; }
-.mknobs { flex: 1 1 50%; min-height: 170px; display: grid; grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(2, 1fr); gap: 6px; touch-action: none; }
+.mknobs { flex: 1 1 55%; min-height: 220px; display: grid; grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(4, minmax(0, 1fr)); gap: 6px; touch-action: none; padding-bottom: 6px; }
+@media (min-width: 640px) { .mknobs { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); } }
 .meters { display: flex; gap: 8px; align-items: center; font: 700 8px var(--silk); color: var(--dim); }
 .meters i { display: inline-block; height: 6px; background: var(--amber); vertical-align: middle; }
 .meters i.gr { background: var(--red); }
@@ -188,6 +195,11 @@ input { font: inherit; }
 .sheet .row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
 .sheet .row .key { min-width: 38px; }
 .sheet p { font: 20px var(--vt); color: var(--grey); margin: 6px 0; }
+.sheet .row .lab { font: 700 9px var(--silk); color: var(--dim); letter-spacing: 1px; align-self: center; width: 30px; }
+.sheet.stepsheet { top: auto; bottom: calc(60px + var(--safe-b)); max-height: 82%; padding: 8px; }
+.sheet .tabs { flex-wrap: nowrap; overflow-x: auto; margin-bottom: 6px; scrollbar-width: none; }
+.sheet .plh { font: 18px var(--vt); color: var(--grey); margin: 2px 0 6px; }
+.lockknobs { height: 280px; flex: none; margin-bottom: 8px; }
 .sheet input[type=text] { width: 100%; background: #000; border: 2px solid var(--frame); color: var(--white); font: 24px var(--vt); padding: 6px 8px; outline: none; }
 .sheet input[type=text]:focus { border-color: var(--amber); }
 

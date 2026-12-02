@@ -3,7 +3,8 @@
 import * as audio from './audio.js';
 import * as store from './store.js';
 import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, MASTER_PAGES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, PEOPLE_COLORS, EP_LABELS } from './defs.js';
-import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT } from './project.js';
+import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT,
+  LOCKABLE, getLock, setLock, clearLock, clearLocks, hasLocks } from './project.js';
 import { PixelScreen, drawMachine, drawTile, drawRing, AMBER, DIM, RED } from './screens.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -214,7 +215,7 @@ async function openJam(id) {
 }
 function migrate(p) {
   if (!p.samples) p.samples = {};
-  for (const t of p.tracks) { if (!t.smp) t.smp = []; if (!t.st || t.st.length < 11) t.st = [...(t.st || []), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1].slice(0, 11); }
+  for (const t of p.tracks) { if (!t.smp) t.smp = []; if (!t.locks) t.locks = {}; if (!t.st || t.st.length < 11) t.st = [...(t.st || []), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1].slice(0, 11); }
 }
 
 function enterJam() {
@@ -545,6 +546,7 @@ function paintSeq() {
     cell.classList.toggle('on', !!note);
     cell.classList.toggle('soft', !!note && note[1] < 0.5);
     cell.classList.toggle('tail', !note && cover.has(step + ':' + deg));
+    cell.classList.toggle('lk', !!note && hasLocks(t, step));
   }
 }
 function seqPointer(grid) {
@@ -590,18 +592,59 @@ function clearTrack(btn) {
   btn.dataset.armed = '1'; btn.textContent = 'SURE?'; btn.classList.add('live');
   setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'CLEAR'; btn.classList.remove('live'); } }, 1800);
 }
+// a step's sheet (a note held in SEQ): its velocity and length, and its p-locks: the machine's and the track's knobs as
+// this step alone has them (red: locked; a double tap lets a knob go back to the track's value)
+let lockPage = 0;
 function noteSheet(step, deg) {
-  const t = tr(), M = mach();
+  const i = S.sel, t = tr(), M = mach();
   const note = (t.steps[step] || []).find(x => x[0] === deg); if (!note) return;
   const vels = [0.3, 0.55, 0.8, 1], lens = M.tie ? [0, 1, 2, 4, 8, 16] : [1, 2, 3, 4, 6, 8, 16];
+  const pages = [...M.pages, ...STRIP_PAGES];
+  if (lockPage >= pages.length) lockPage = 0;
+  const tabs = h('div', { class: 'row tabs' }), box = h('div', { class: 'knobs lockknobs' }), count = h('span', { class: 'red' });
+  let kn = [];
+  const hear = () => {
+    // the step on its own, with its locks (when the transport is stopped)
+    if (S.playing) return;
+    const locks = Object.entries(t.locks[step] || {}).map(([k, v]) => { const [src, key] = k.split(':'); return [src, +key, v]; });
+    const notes = (t.steps[step] || []).map(([d, v]) => [midiOf(t, d), v]);
+    audio.send({ type: 'audition', t: i, notes, hold: 0.45, locks });
+  };
+  const changed = () => { pushSeq(i); touched(i); paintSeq(); const n = Object.keys(t.locks[step] || {}).length; count.textContent = n ? n + ' LOCKED' : ''; };
+  const paintPage = () => {
+    tabs.innerHTML = ''; box.innerHTML = ''; kn = [];
+    pages.forEach((p, j) => tabs.append(h('button', { class: 'key' + (j === lockPage ? ' on' : ''), onclick: () => { lockPage = j; paintPage(); } }, p.id)));
+    const knobs = pages[lockPage].knobs;
+    for (let q = 0; q < 8; q++) {
+      const k = knobs[q];
+      if (!k || !LOCKABLE(k)) { box.append(h('div', { class: 'knob empty' })); continue; }
+      let lastTap = 0;
+      const el = makeKnob(k, () => i, {
+        get: () => { const v = getLock(t, step, k); return v !== undefined ? v : getV(k, i); },
+        set: v => { setLock(t, step, k, v); changed(); },
+        locked: () => getLock(t, step, k) !== undefined,
+        done: hear,
+      });
+      el.el.addEventListener('pointerup', () => {
+        const now = performance.now();
+        if (now - lastTap < 320 && getLock(t, step, k) !== undefined) { clearLock(t, step, k); changed(); el.draw(); popValue(k.label, 'UNLOCKED'); }
+        lastTap = now;
+      });
+      box.append(el.el); kn.push(el);
+    }
+    requestAnimationFrame(() => kn.forEach(x => x.draw()));
+  };
   openSheet(h('div', {},
-    h('h3', {}, h('span', {}, 'STEP ' + (step + 1) + ' · ' + degName(t, deg)), h('button', { class: 'key', onclick: closeSheet }, 'OK')),
-    h('p', {}, 'VELOCITY'),
-    h('div', { class: 'row' }, vels.map(v => h('button', { class: 'key' + (Math.abs(note[1] - v) < 0.1 ? ' on' : ''), onclick: e => { note[1] = v; done(e); } }, Math.round(v * 100) + '%'))),
-    h('p', {}, 'LENGTH'),
-    h('div', { class: 'row' }, lens.map(l => h('button', { class: 'key' + (note[2] === l ? ' on' : ''), onclick: e => { note[2] = l; done(e); } }, l === 0 ? 'TIE' : l + (l === 1 ? ' STEP' : ''))))
-  ));
-  function done(e) { [...e.currentTarget.parentNode.children].forEach(b => b.classList.toggle('on', b === e.currentTarget)); pushSeq(S.sel); touched(S.sel); paintSeq(); }
+    h('h3', {}, h('span', {}, 'STEP ' + (step + 1) + ' · ' + degName(t, deg)), count, h('button', { class: 'key', onclick: closeSheet }, 'OK')),
+    h('div', { class: 'row' }, h('span', { class: 'lab' }, 'VEL'), vels.map(v => h('button', { class: 'key' + (Math.abs(note[1] - v) < 0.1 ? ' on' : ''), onclick: e => { note[1] = v; pick(e); } }, Math.round(v * 100) + '%'))),
+    h('div', { class: 'row' }, h('span', { class: 'lab' }, 'LEN'), lens.map(l => h('button', { class: 'key' + (note[2] === l ? ' on' : ''), onclick: e => { note[2] = l; pick(e); } }, l === 0 ? 'TIE' : String(l)))),
+    h('p', { class: 'plh' }, 'P-LOCKS · this step only. Turn a knob to lock it, double-tap to let it go.'),
+    tabs, box,
+    h('div', { class: 'row' }, h('button', { class: 'key', onclick: () => { clearLocks(t, step); changed(); paintPage(); } }, 'CLEAR LOCKS'), h('button', { class: 'key', onclick: hear }, '▶ HEAR STEP')),
+  ), 'stepsheet');
+  const n0 = Object.keys(t.locks[step] || {}).length; count.textContent = n0 ? n0 + ' LOCKED' : '';
+  paintPage();
+  function pick(e) { [...e.currentTarget.parentNode.children].forEach(b => b.classList && b.classList.toggle('on', b === e.currentTarget)); changed(); }
 }
 
 // ---- KEYS: play it (an isomorphic grid of the scale, or the kit's sixteen pads); REC writes what is played
@@ -692,48 +735,68 @@ function renderSound(m) {
   m.append(sub, box);
   requestAnimationFrame(() => knobEls.forEach(k => k.draw()));
 }
-function makeKnob(k, trackOf) {
-  const cv = h('canvas'), val = h('span'), el = h('div', { class: 'knob' }, cv, h('b', {}, k.label), val);
-  let S2 = null, drag = null;
+// an encoder: a round pixel dial, its name and value beside it. Drag up or down (or sideways); a tap on a stepped one
+// goes to its next value. io: where its value comes from and goes (a p-lock's, in the step's sheet)
+function makeKnob(k, trackOf, io) {
+  const get = io && io.get ? io.get : () => getV(k, trackOf());
+  const set = io && io.set ? io.set : v => setV(k, v, trackOf());
+  const locked = io && io.locked ? io.locked : () => false;
+  const cv = h('canvas'), val = h('span'), lab = h('b', {}, k.label);
+  const el = h('div', { class: 'knob' }, h('div', { class: 'dial' }, cv), h('div', { class: 'kt' }, lab, val));
+  let S2 = null, drag = null, sz = '';
   const draw = () => {
-    if (!S2) S2 = new PixelScreen(cv, 2);
-    const v = getV(k, trackOf());
+    const r = cv.getBoundingClientRect(), key = Math.round(r.width) + 'x' + Math.round(r.height);
+    if (!S2 || key !== sz) { S2 = new PixelScreen(cv, 2); sz = key; }
+    const v = get(), lk = locked();
+    const on = lk ? RED : AMBER, off = lk ? '#3a0d0a' : '#2a1d00';
     S2.clear();
-    const W = S2.W, H = S2.H, cx = W / 2, cy = H / 2 + 1, R = Math.max(4, Math.min(W, H) / 2 - 2);
-    // the ring: 270 degrees of pixels, lit up to the value (from the middle, bipolar knobs)
-    const N = 28;
+    const W = S2.W, H = S2.H, cx = (W - 1) / 2, cy = (H - 1) / 2, R = Math.max(4, Math.min(W, H) / 2 - 1.5);
+    // the ring: 270 degrees of pixels, lit up to the value (bipolar: from its middle)
+    const N = Math.max(20, Math.round(R * 4));
     for (let i = 0; i <= N; i++) {
       const u = i / N, a = Math.PI * 0.75 + u * Math.PI * 1.5;
       const lit = k.bip ? (v >= 0.5 ? u >= 0.5 && u <= v : u <= 0.5 && u >= v) : u <= v;
-      S2.rect(cx + Math.cos(a) * R - 0.5, cy + Math.sin(a) * R - 0.5, 1, 1, lit ? AMBER : '#2a1d00');
+      S2.dot(cx + Math.cos(a) * R, cy + Math.sin(a) * R, lit ? on : off);
     }
-    // the steps of a stepped knob: a pixel each
-    if (k.steps) { const n = k.steps, i = Math.min(n - 1, Math.floor(v * n)); for (let j = 0; j < Math.min(n, 16); j++) S2.rect(cx - Math.min(n, 16) + j * 2, cy + 1, 1, 1, j === Math.floor(i * Math.min(n, 16) / n) ? AMBER : '#3a2800'); }
-    else { const a = Math.PI * 0.75 + v * Math.PI * 1.5; S2.line(cx, cy, cx + Math.cos(a) * (R - 3), cy + Math.sin(a) * (R - 3), AMBER); }
+    // the pointer, or a stepped knob's notches
+    if (k.steps && k.steps <= 16) {
+      const n = k.steps, i = Math.min(n - 1, Math.floor(v * n));
+      for (let j = 0; j < n; j++) { const a = Math.PI * 0.75 + (n > 1 ? j / (n - 1) : 0.5) * Math.PI * 1.5; S2.dot(cx + Math.cos(a) * (R - 3), cy + Math.sin(a) * (R - 3), j === i ? on : off); }
+      const a = Math.PI * 0.75 + (n > 1 ? i / (n - 1) : 0.5) * Math.PI * 1.5;
+      S2.line(cx, cy, cx + Math.cos(a) * (R - 5), cy + Math.sin(a) * (R - 5), on);
+    } else {
+      const a = Math.PI * 0.75 + v * Math.PI * 1.5;
+      S2.line(cx, cy, cx + Math.cos(a) * (R - 3), cy + Math.sin(a) * (R - 3), on);
+    }
+    S2.rect(cx - 1, cy - 1, 2, 2, on);
     val.textContent = fmtV(k, v, trackOf());
+    el.classList.toggle('locked', lk);
   };
   el.addEventListener('pointerdown', e => {
     e.preventDefault();
     try { el.setPointerCapture(e.pointerId); } catch (x) {}
-    drag = { y: e.clientY, x: e.clientX, v: getV(k, trackOf()), moved: false };
+    drag = { y: e.clientY, x: e.clientX, v: get(), moved: false };
     el.classList.add('act');
   });
   el.addEventListener('pointermove', e => {
     if (!drag) return;
-    const dy = drag.y - e.clientY + (e.clientX - drag.x) * 0.3;
-    if (Math.abs(dy) > 4) drag.moved = true;
+    const dy = drag.y - e.clientY + (e.clientX - drag.x) * 0.6;
+    if (Math.abs(dy) > 5) drag.moved = true;
     if (!drag.moved) return;
-    let v = clamp(drag.v + dy / 220, 0, 1);
+    let v = clamp(drag.v + dy / 200, 0, 1);
     if (k.steps) v = (Math.min(k.steps - 1, Math.floor(v * k.steps)) + 0.5) / k.steps;
-    if (Math.abs(v - getV(k, trackOf())) > 1e-4) { setV(k, v, trackOf()); draw(); popValue(k.label, fmtV(k, v, trackOf())); if (k.fmtx === undefined && k.key === 3 && k.src === 'ip') knobEls.forEach(x => x.draw()); }
+    if (Math.abs(v - get()) > 1e-4) {
+      set(v); draw(); popValue(k.label, fmtV(k, v, trackOf()));
+      if (k.src === 'ip' && k.key === 3) knobEls.forEach(x => x.draw());   // (EPROM's family names its waves)
+    }
   });
   const up = () => {
     if (drag && !drag.moved && k.steps) {
-      // a tap on a stepped knob: its next value
-      const i = (Math.min(k.steps - 1, Math.floor(getV(k, trackOf()) * k.steps)) + 1) % k.steps;
-      const v = (i + 0.5) / k.steps; setV(k, v, trackOf()); draw(); popValue(k.label, fmtV(k, v, trackOf()));
+      const i = (Math.min(k.steps - 1, Math.floor(get() * k.steps)) + 1) % k.steps;
+      const v = (i + 0.5) / k.steps; set(v); draw(); popValue(k.label, fmtV(k, v, trackOf()));
       knobEls.forEach(x => x.draw());
     }
+    if (drag && io && io.done) io.done();
     drag = null; el.classList.remove('act');
   };
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
@@ -822,9 +885,9 @@ async function share(link) {
 }
 
 // ------------------------------------------------------------------------------------------------ the sheets
-function openSheet(content) {
+function openSheet(content, cls) {
   closeSheet();
-  const s = h('div', { class: 'sheet' }, content);
+  const s = h('div', { class: 'sheet' + (cls ? ' ' + cls : '') }, content);
   $('#app').append(s); $('.shade').classList.add('on');
 }
 function closeSheet() { document.querySelectorAll('.sheet').forEach(s => s.remove()); if (!$('.tl.open')) $('.shade') && $('.shade').classList.remove('on'); }
