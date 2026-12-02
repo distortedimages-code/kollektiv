@@ -151,9 +151,10 @@ export const STRIP_DEFAULT = [1, 0.1, 0, 0, 0.8, 0.5, 0, 0, 0, 0, 1];
 // the project's settings (core kv_engine.cpp Global, in order)
 export const G = { BPM: 0, SWING: 1, DTIME: 2, DFB: 3, DTONE: 4, DWIDTH: 5, RALGO: 6, RTIME: 7, RSIZE: 8, RDAMP: 9, RMOD: 10,
   DKSRC: 11, DKMODE: 12, DKATK: 13, DKREL: 14, CON: 15, CIN: 16, CATK: 17, CREL: 18, CRATIO: 19, CMIX: 20, COUT: 21,
-  DRON: 22, DRMODEL: 23, DRAMT: 24, DRMIX: 25, CLIP: 26, LON: 27, LCEIL: 28, LREL: 29, LDRV: 30, VOL: 31, QSRC: 32 };
+  DRON: 22, DRMODEL: 23, DRAMT: 24, DRMIX: 25, CLIP: 26, LON: 27, LCEIL: 28, LREL: 29, LDRV: 30, VOL: 31, QSRC: 32,
+  RPRE: 33, RTONE: 34, RSHIM: 35 };
 export const G_DEFAULT = [120, 0, 0.55, 0.4, 0.4, 0.7, 0.5, 0.45, 0.6, 0.45, 0.3, 0, 1, 0.1, 0.35, 1, 0.15, 0.45, 0.35, 0.25, 1, 0.5,
-  0, 0.1875, 0.2, 0.5, 0.1, 1, 0.975, 0.4, 0, 0.82, 0];
+  0, 0.1875, 0.2, 0.5, 0.1, 1, 0.975, 0.4, 0, 0.82, 0, 0.15, 0.5, 0];
 const trk = ['OFF', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
 const g = (label, key, fmt = pct, more = {}) => ({ label, src: 'g', key, fmt, ...more });
 export const MASTER_PAGES = [
@@ -167,7 +168,9 @@ export const MASTER_PAGES = [
     g('CIRCUIT', G.DRMODEL, list(['OFF', 'TAPE', 'PREAMP', 'TRIODE', 'PENTODE', 'TRANSISTOR', 'DIODE', 'BENT']), st(8)), g('AMOUNT', G.DRAMT), g('VOLUME', G.VOL)] },
   { id: 'DELAY', knobs: [g('TIME', G.DTIME, list(['1/32', '1/16T', '1/16', '1/8T', '3/32', '1/8', '3/16', '1/4', '3/8', '1/2']), st(10)), g('FEEDBACK', G.DFB),
     g('TONE', G.DTONE, v => v < 0.48 ? 'DARK' : v > 0.52 ? 'THIN' : 'FLAT', { bip: true }), g('PING-PONG', G.DWIDTH)] },
-  { id: 'REVERB', knobs: [g('TYPE', G.RALGO, list(['ROOM', 'HALL', 'SPACE']), st(3)), g('TIME', G.RTIME), g('SIZE', G.RSIZE), g('DAMP', G.RDAMP), g('MOVE', G.RMOD)] },
+  // REVERB: IMPAKT's VERB (the FX machine's eight lines)
+  { id: 'REVERB', knobs: [g('SIZE', G.RSIZE), g('DECAY', G.RTIME), g('DAMP', G.RDAMP), g('TONE', G.RTONE, v => v < 0.48 ? 'DARK' : v > 0.52 ? 'BRIGHT' : 'FLAT', { bip: true }),
+    g('MOVE', G.RMOD), g('PRE', G.RPRE, v => Math.round(Math.pow(0.65 * v, 2) * 500) + 'ms'), g('SHIMMER', G.RSHIM, list(['OFF', 'OCT↑', '5TH↑', 'OCT↓', 'DETUNE']), st(5))] },
 ];
 
 // a fresh track of a machine: its settings as the machine's first sound has them

@@ -2,7 +2,7 @@
 // the timeline of versions (Endlesss's riffs: each SEND is a version anyone with the link can come back to in one tap).
 import * as audio from './audio.js';
 import * as store from './store.js';
-import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, MASTER_PAGES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, PEOPLE_COLORS, EP_LABELS } from './defs.js';
+import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, MASTER_PAGES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, G_DEFAULT, PEOPLE_COLORS, EP_LABELS } from './defs.js';
 import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT,
   LOCKABLE, getLock, setLock, clearLock, clearLocks, hasLocks } from './project.js';
 import { PixelScreen, drawMachine, drawTile, drawRing, AMBER, DIM, RED } from './screens.js';
@@ -215,6 +215,7 @@ async function openJam(id) {
 }
 function migrate(p) {
   if (!p.samples) p.samples = {};
+  if (p.g.length < G_DEFAULT.length) p.g = [...p.g, ...G_DEFAULT.slice(p.g.length)];
   for (const t of p.tracks) { if (!t.smp) t.smp = []; if (!t.locks) t.locks = {}; if (!t.st || t.st.length < 11) t.st = [...(t.st || []), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1].slice(0, 11); }
 }
 

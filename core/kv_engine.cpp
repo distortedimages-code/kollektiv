@@ -8,8 +8,8 @@
 //   MUTANT  KOLLEKTIV's own: three operators in a loop that can turn chaotic, a sine folder, mutations at each note
 //   REPLIK8 REPLIK8's sample voice: its band-limited read and its ALIASING (Polyphase), its analog filter models
 //           (VAFilter, oversampled), its envelopes; a melodic sample or a kit of sixteen
-// then a strip per track (an MS-20 filter, a drive, the ducking, level, pan, two sends), a tempo delay, IMPAKT's FDN
-// reverb (sk_rev), IMPAKT's master (sk_master: a Distressor-style compressor, seven drives, the clipper) and REPLIK8's
+// then a strip per track (an MS-20 filter, a drive, the ducking, level, pan, two sends), a tempo delay, IMPAKT's VERB
+// (its FX machine's network) on a send, IMPAKT's master (sk_master: a Distressor-style compressor, seven drives, the clipper) and REPLIK8's
 // look-ahead limiter last. Every note is pulled into the project's scale (IMPAKT's quantiser), or into the chord a
 // HALO track plays when the project follows it.
 //
@@ -19,7 +19,6 @@
 // (c) Yoann — GPL-3.0. IMPAKT and REPLIK8 code GPL-3.0, MIFM1 and fm1-base code MPL-2.0.
 #include "sk_engine.h"
 #include "sk_master.h"
-#include "sk_rev.h"
 #include "sk_vintage.h"
 #include "bridge.h"
 #include "VAFilter.h"
@@ -51,6 +50,7 @@ enum Global {
     G_LON, G_LCEIL, G_LREL, G_LDRV,                              // LIMIT (REPLIK8's)
     G_VOL,
     G_QSRC,                                                      // FOLLOW: the HALO track whose chord the others follow (0 none)
+    G_RPRE, G_RTONE, G_RSHIM,                                    // (0.1.3) REVERB, IMPAKT's VERB: pre-delay, tilt, shimmer
     G_COUNT
 };
 
@@ -396,7 +396,7 @@ struct KTrack
     float mid[CH], side[CH];
 };
 KTrack T[NT];
-float busL[CH], busR[CH], dlyIn[CH * 2], revIn[CH];
+float busL[CH], busR[CH], dlyIn[CH * 2], revInL[CH], revInR[CH];
 float outL[4096], outR[4096];
 
 // the side buffers IMPAKT's track posts write (HALO's WIDE, CHOIR's SPACE)
@@ -605,16 +605,8 @@ void noteOff (int t, int midi)
     if (k.machine == KM_TAURUS) { if (k.tGate && k.tHeld && k.tNote == midi) { taurus_gate (t, 0); k.tGate = 0; k.tHeld = 0; } return; }
     if (k.machine == KM_MUTANT) { muRelease (k.mu, midi); return; }
     if (k.machine == KM_REPLIK) { rkRelease (k.rk, midi); return; }
-    // (IMPAKT's: the note held, whatever note the quantiser made of it)
-    using namespace sk;
-    Track& tk = E.tr[t];
-    for (int j = 0; j < 2; ++j)
-    {
-        Voice& v = tk.voice[j];
-        if (! v.active || v.holdSec < HOLD_OPEN - 1.0f) continue;
-        const float base = v.machine == M_EPROM ? 36.0f : v.machine == M_HALO ? 48.0f : 60.0f;
-        impNoteOff (t, (int) std::lround (v.note + base));
-    }
+    // (IMPAKT's: the voice holding this key, if it still does: a key let go after another was pressed leaves the new one)
+    impNoteOff (t, midi);
 }
 
 void allOff()
@@ -636,9 +628,10 @@ enum { DL_LEN = 1 << 18, DL_MASK = DL_LEN - 1 };
 float *dlL = nullptr, *dlR = nullptr; int dlW = 0;
 float dlTime = -1.0f, dlLp[2], dlHp[2];
 const float DL_DIV[10] = { 0.5f, 2.0f / 3.0f, 1.0f, 4.0f / 3.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f };   // in 16ths
-sk::FdnReverb* rev = nullptr;
-float revKey[6] = { -1, -1, -1, -1, -1, -1 };
+// REVERB: IMPAKT's VERB (its FX machine's eight-line network, as CHOIR's SPACE runs it), on a send
+sk::FxState* verb = nullptr;
 float revL[CH], revR[CH], dOutL[CH], dOutR[CH];
+const int SHIM_TO[5] = { 0, 12, 11, 1, 7 };        // OFF, an octave up, a fifth up, an octave down, a detune (VERB's SHFT)
 sk::Master* master = nullptr;
 sk::MasterParams mp;
 dsp::Limiter* lim = nullptr;
@@ -677,18 +670,29 @@ void sendsAndMaster (int n, float* L, float* R)
         dlW = (dlW + 1) & DL_MASK;
         dOutL[i] = yl; dOutR[i] = yr;
     }
-    // ---- REVERB (IMPAKT's FDN: ROOM, HALL, SPACE)
-    const int algoI = (int) clampf (G[G_RALGO] * 3.0f, 0.0f, 2.0f);
-    const int algo = algoI == 0 ? sk::REV_ROOM : algoI == 1 ? sk::REV_HALL : sk::REV_SPACE;
-    const float key[6] = { (float) algo, G[G_RTIME], G[G_RSIZE], G[G_RDAMP], G[G_RMOD], 0.0f };
-    bool chg = false; for (int i = 0; i < 5; ++i) if (std::fabs (key[i] - revKey[i]) > 1e-4f) chg = true;
-    if (chg)
+    // ---- REVERB: IMPAKT's VERB, set from the page's knobs (SIZE a room to a cathedral, DECAY just under endless at
+    // its top, DAMP its absorption, TONE its tilt, MOVE its lines' wander, PRE, SHIMMER half its lines shifted)
     {
-        rev->configure (algo, G[G_RTIME], G[G_RSIZE], G[G_RDAMP], algo == sk::REV_SPACE ? G[G_RMOD] * 0.6f : 0.6f, G[G_RMOD]);
-        for (int i = 0; i < 5; ++i) revKey[i] = key[i];
+        float Pv[sk::NUM_PARAMS];
+        for (int k = 0; k < sk::NUM_PARAMS; ++k) Pv[k] = 0.0f;
+        const float mod = G[G_RMOD];
+        Pv[sk::P_TUNE] = 0.5f + (G[G_RTONE] - 0.5f) * 0.6f;
+        Pv[sk::P_B] = 0.45f + 0.5f * G[G_RSIZE];
+        Pv[sk::P_C] = 0.35f + 0.43f * G[G_RTIME];
+        Pv[sk::P_D] = 0.05f + 0.75f * G[G_RDAMP];
+        Pv[sk::P_XA] = 0.22f + 0.3f * mod;
+        Pv[sk::P_XB] = 0.06f + 0.4f * mod;
+        Pv[sk::P_XC] = G[G_RPRE] * 0.65f;
+        Pv[sk::P_XD] = 0.0f;
+        Pv[sk::P_XE] = 0.5f / 3.0f;
+        Pv[sk::P_XF] = 0.35f;
+        Pv[sk::P_XG] = ((float) SHIM_TO[(int) clampf (G[G_RSHIM] * 5.0f, 0.0f, 4.0f)] + 0.5f) / 13.0f;
+        float g1[CH];
+        for (int i = 0; i < n; ++i) g1[i] = 1.0f;
+        if (verb->sr != SR) E.fxSetup (*verb, sk::M_FXVERB);
+        E.fxVerb (*verb, Pv, revInL, revInR, g1, revL, revR, n);
     }
-    rev->process (revIn, revL, revR, n, 1.0f);
-    for (int i = 0; i < n; ++i) { L[i] += revL[i] + dOutL[i]; R[i] += revR[i] + dOutR[i]; }
+    for (int i = 0; i < n; ++i) { L[i] += 1.4f * revL[i] + dOutL[i]; R[i] += 1.4f * revR[i] + dOutR[i]; }
     // ---- MASTER (IMPAKT's: comp, drive, clipper) then LIMIT (REPLIK8's)
     mp.compOn = G[G_CON] >= 0.5f ? 1 : 0;
     mp.cIn = G[G_CIN]; mp.cAtk = G[G_CATK]; mp.cRel = G[G_CREL]; mp.cRatio = G[G_CRATIO];
@@ -712,7 +716,7 @@ void sendsAndMaster (int n, float* L, float* R)
 
 void renderChunk (int n, float* L, float* R)
 {
-    for (int i = 0; i < n; ++i) { L[i] = R[i] = 0.0f; dlyIn[2 * i] = dlyIn[2 * i + 1] = 0.0f; revIn[i] = 0.0f; }
+    for (int i = 0; i < n; ++i) { L[i] = R[i] = 0.0f; dlyIn[2 * i] = dlyIn[2 * i + 1] = 0.0f; revInL[i] = revInR[i] = 0.0f; }
     E.running = playing; E.bpm = G[G_BPM];
     const int qs = (int) clampf (G[G_QSRC] * 9.0f, 0.0f, 8.0f) - 1;
     E.qsrc = (qs >= 0 && T[qs].machine == KM_HALO) ? qs : -1;
@@ -823,7 +827,7 @@ void renderChunk (int n, float* L, float* R)
             const float l = m * gl + sd, r = m * gr - sd;
             L[i] += l; R[i] += r;
             dlyIn[2 * i] += l * k.st[S_DLY]; dlyIn[2 * i + 1] += r * k.st[S_DLY];
-            revIn[i] += (m + 0.0f) * k.st[S_REV];
+            revInL[i] += l * k.st[S_REV]; revInR[i] += r * k.st[S_REV];
             pk = std::fmax (pk, std::fmax (std::fabs (l), std::fabs (r)));
         }
         k.volS = vol; k.duckG = duck; k.panS = p1;
@@ -870,8 +874,8 @@ void init (float sr)
     // the sends, the master
     if (! dlL) { dlL = (float*) std::calloc (DL_LEN, sizeof (float)); dlR = (float*) std::calloc (DL_LEN, sizeof (float)); }
     dlLp[0] = dlLp[1] = dlHp[0] = dlHp[1] = 0.0f;
-    if (! rev) rev = new sk::FdnReverb();
-    rev->mode = -1; rev->init (sr);
+    if (! verb) verb = new sk::FxState();
+    E.fxSetup (*verb, sk::M_FXVERB);
     if (! master) master = new sk::Master();
     master->init (sr, liteMaster);
     if (! lim) lim = new dsp::Limiter();
@@ -890,6 +894,7 @@ void init (float sr)
     G[G_CLIP] = 0.1f;
     G[G_LON] = 1.0f; G[G_LCEIL] = 0.975f; G[G_LREL] = 0.4f; G[G_LDRV] = 0.0f;
     G[G_VOL] = 0.82f; G[G_QSRC] = 0.0f;
+    G[G_RPRE] = 0.15f; G[G_RTONE] = 0.5f; G[G_RSHIM] = 0.0f;
 }
 
 } // namespace kv
