@@ -578,7 +578,7 @@ function seqPointer(grid) {
       if (press.moved && note && tc && +tc.dataset.deg === press.deg && +tc.dataset.step > press.step) {
         note[2] = +tc.dataset.step - press.step + 1;
       } else if (!press.moved) {
-        const added = toggleNote(t, press.step, press.deg, M.mono || false, 0.85, M.tie ? 0 : 1);
+        const added = toggleNote(t, press.step, press.deg, M.mono || false, 0.85, M.tie ? 4 : 1);   // (HALO, CHOIR: a beat; TIE in the step's sheet)
         if (added) { const c = press.cell; c.classList.add('hit'); setTimeout(() => c.classList.remove('hit'), 240); audition(press.deg); }
       }
       pushSeq(S.sel); touched(S.sel); paintSeq();
@@ -710,8 +710,8 @@ function keysPointer(grid, kit) {
 audio.onRec(d => {
   if (!S.p) return;
   const t = S.p.tracks[d.t], M = machineOf(t.m);
-  if (d.type === 'rec') { setNote(t, d.step, d.deg, d.vel, M.tie ? 0 : 1, M.mono); }
-  else { const n = (t.steps[d.step] || []).find(x => x[0] === d.deg); if (n && !M.tie) n[2] = Math.min(t.len, d.len); }
+  if (d.type === 'rec') { setNote(t, d.step, d.deg, d.vel, 1, M.mono); }
+  else { const n = (t.steps[d.step] || []).find(x => x[0] === d.deg); if (n) n[2] = Math.min(t.len, d.len); }
   pushSeq(d.t); touched(d.t);
   if (S.mode === 'SEQ' && d.t === S.sel) paintSeq();
 });
