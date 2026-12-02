@@ -77,14 +77,16 @@ export async function uploadSample(pid, hash, blob) {
 // ---- who is here, what was just sent
 export function joinRoom(pid, me, { onVersion, onPeers }) {
   if (!sb) return { announce() {}, leave() {} };
-  const ch = sb.channel('kv:' + pid, { config: { presence: { key: me.id }, broadcast: { self: false } } });
+  // (a key a page: the same person on two devices shows twice, as two places)
+  const key = me.id + '-' + Math.random().toString(36).slice(2, 7);
+  const ch = sb.channel('kv:' + pid, { config: { presence: { key }, broadcast: { self: false } } });
   ch.on('broadcast', { event: 'version' }, ({ payload }) => onVersion && onVersion(payload));
   ch.on('presence', { event: 'sync' }, () => {
     const st = ch.presenceState();
     const peers = Object.values(st).map(a => a[0]).filter(Boolean);
     onPeers && onPeers(peers);
   });
-  ch.subscribe(status => { if (status === 'SUBSCRIBED') ch.track({ id: me.id, nick: me.nick, color: me.color, at: Date.now() }); });
+  ch.subscribe(status => { if (status === 'SUBSCRIBED') ch.track({ id: me.id, key, nick: me.nick, color: me.color, at: Date.now() }); });
   return {
     announce(v) { ch.send({ type: 'broadcast', event: 'version', payload: v }); },
     update(st) { ch.track({ id: me.id, nick: me.nick, color: me.color, at: Date.now(), ...st }); },

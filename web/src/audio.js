@@ -23,6 +23,11 @@ export async function start() {
   if (ctx) { if (ctx.state !== 'running') await ctx.resume(); return; }
   const AC = window.AudioContext || window.webkitAudioContext;
   try { ctx = new AC({ sampleRate: 44100, latencyHint: 'interactive' }); } catch (e) { ctx = new AC(); }
+  ctx.resume && ctx.resume().catch(() => {});
+  // (iOS suspends the sound after a call, the lock screen, another app: the next touch wakes it)
+  const wake = () => { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); if (silent && silent.paused) silent.play().catch(() => {}); };
+  document.addEventListener('pointerdown', wake, true);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
   try { silent = new Audio(silentWav(44100)); silent.loop = true; silent.setAttribute('playsinline', ''); silent.play().catch(() => {}); } catch (e) {}
   const [wasm] = await Promise.all([
     fetch('kollektiv.wasm?v=' + VERSION).then(r => r.arrayBuffer()),

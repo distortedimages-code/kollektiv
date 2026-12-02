@@ -237,6 +237,7 @@ async function onRemoteVersion(v) {
 }
 
 async function sendVersion(note) {
+  if (!S.dirty && S.baseId) { toast('NOTHING NEW TO SEND'); return; }
   const btn = $('.send');
   btn && (btn.disabled = true);
   try {
@@ -347,7 +348,7 @@ function toggleMute(i) {
 function renderPeers() {
   const el = $('.peers'); if (!el) return;
   el.innerHTML = '';
-  const others = S.peers.filter(p => p.id !== S.me.id).slice(0, 4);
+  const seen = new Set(), others = S.peers.filter(p => p.id !== S.me.id && !seen.has(p.id) && seen.add(p.id)).slice(0, 4);
   for (const p of others) el.append(h('div', { class: 'peer', style: 'background:' + (p.color || AMBER), title: p.nick }, (p.nick || '?')[0]));
 }
 
@@ -811,7 +812,7 @@ function renderTimeline() {
   }
   tl.append(row);
   const people = h('div', { class: 'people' });
-  const here = S.peers.length ? S.peers : [S.me];
+  const seen = new Set(), here = (S.peers.length ? S.peers : [S.me]).filter(p => !seen.has(p.id) && seen.add(p.id));
   for (const p of here) people.append(h('span', {}, h('i', { style: 'background:' + (p.color || AMBER) }), (p.nick || '?') + (p.id === S.me.id ? ' (YOU)' : '')));
   tl.append(h('p', { class: 'dim', style: 'font:18px var(--vt);margin:4px 0 0' }, 'HERE NOW'), people);
 }
