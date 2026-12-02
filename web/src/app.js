@@ -2,10 +2,13 @@
 // the timeline of versions (Endlesss's riffs: each SEND is a version anyone with the link can come back to in one tap).
 import * as audio from './audio.js';
 import * as store from './store.js';
-import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, MASTER_PAGES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, G_DEFAULT, PEOPLE_COLORS, EP_LABELS } from './defs.js';
+import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, MASTER_PAGES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, G_DEFAULT, PEOPLE_COLORS, EP_LABELS,
+  ALGO_PAGES, algoFmt } from './defs.js';
 import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT,
-  LOCKABLE, getLock, setLock, clearLock, clearLocks, hasLocks } from './project.js';
-import { PixelScreen, drawMachine, drawTile, drawRing, AMBER, DIM, RED } from './screens.js';
+  LOCKABLE, getLock, setLock, clearLock, clearLocks, hasLocks, algoOn } from './project.js';
+import { plan as algoPlan, stepEvents, bake as algoBake, DIVS, PHRASES } from './algo.js';
+import { PixelScreen, drawMachine, drawTile, drawRing, drawAlgo, AMBER, DIM, RED } from './screens.js';
+const TRI = 16;             // (the worklet's report: sixteen numbers a track)
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const h = (tag, attrs = {}, ...kids) => {
@@ -34,8 +37,10 @@ const S = {
   sel: 0, mode: 'SEQ', seqPage: 0, rowOff: {}, keysOff: {}, soundPage: {}, masterPage: 0, follow: true,
   playing: false, rec: false, peers: [], room: null, step: -1, frac: 0, tick: null, lastHits: new Array(8).fill(0),
   flash: new Array(8).fill(0), popUntil: 0, padSel: {}, newIds: new Set(), lastNoteCell: null,
+  algoPage: {}, algoFx: { last: -1, at: 0, i: -1 },
 };
-const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK' };
+const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
+const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO' };
 const tr = () => S.p.tracks[S.sel];
 const mach = () => machineOf(tr().m);
 const isKit = (t = tr()) => t.m === 'REPLIK8' && t.kp[15] >= 0.5;
@@ -109,6 +114,7 @@ function getV(k, i = S.sel) {
   if (k.src === 'st') return t.st[k.key] ?? 0;
   if (k.src === 'g') return S.p.g[k.key] ?? 0;
   if (k.src === 'tr' && k.key === 'oct') return (t.oct + 3) / 6;
+  if (k.src === 'al') return (t.algo && t.algo[k.key]) ?? 0;
   return 0;
 }
 function setV(k, v, i = S.sel) {
@@ -117,6 +123,7 @@ function setV(k, v, i = S.sel) {
   if (k.src === 'ip') t.ip[k.key] = v; else if (k.src === 'kp') t.kp[k.key] = v; else if (k.src === 'st') t.st[k.key] = v;
   else if (k.src === 'g') S.p.g[k.key] = v;
   else if (k.src === 'tr' && k.key === 'oct') { t.oct = Math.round(v * 6) - 3; pushSeq(i); touched(i); return; }
+  else if (k.src === 'al') { if (t.algo) { t.algo[k.key] = v; pushSeq(i); touched(i); } return; }
   audio.send({ type: 'p', src: k.src, t: i, key: k.key, v });
   if (k.src === 'st' && k.key === 9) pushSeq(i);
   touched(k.src === 'g' ? null : i);
@@ -127,6 +134,7 @@ function fmtV(k, v, i = S.sel) {
     const idx = Math.min(7, Math.floor(v * 8));
     return L ? (k.fmtx === 'epb' ? L.b[idx] : L.c[idx]) : String(idx);
   }
+  if (k.src === 'al') return algoFmt(k.key, v, S.p.tracks[i].algo || {});
   return k.fmt ? k.fmt(v) : Math.round(v * 100) + '%';
 }
 
@@ -335,6 +343,7 @@ function renderTracks() {
     b.querySelector('.who').style.background = t.c || 'transparent';
     b.classList.toggle('sel', i === S.sel);
     b.classList.toggle('muted', t.st[9] >= 0.5);
+    b.classList.toggle('algo', isAlgo(t));
   });
 }
 function selectTrack(i) {
@@ -370,7 +379,7 @@ function renderMain() {
   if (S.mode === 'MIX') return renderMix(m);
 }
 
-// ---- MACH: the six machines, their sounds
+// ---- MACH: the machines, their sounds
 const tiles = [];
 function renderMach(m) {
   const t = tr();
@@ -403,7 +412,7 @@ function renderMach(m) {
     if (isKit(t)) box.append(h('p', { class: 'dim', style: 'font:18px var(--vt);margin:6px 0' }, 'In KEYS, tap a pad to pick it, then choose a sample to put on it.'));
   }
   if (list.length) {
-    box.append(h('h3', {}, h('span', {}, 'SOUNDS'), h('span', {}, list.length + (machineOf(t.m).id.match(/EPROM|HALO|CHOIR/) ? ' · FROM IMPAKT' : ''))));
+    box.append(h('h3', {}, h('span', {}, 'SOUNDS'), h('span', {}, list.length + (machineOf(t.m).id.match(/EPROM|HALO|CHOIR|SY·RAW|HEX/) ? ' · FROM IMPAKT' : ''))));
     box.append(h('div', { class: 'chips' }, list.map(p => h('button', { class: 'chip' + (t.preset === p.name ? ' on' : ''), onclick: () => choosePreset(p) }, p.name, p.tag ? h('i', {}, p.tag) : null))));
   }
   wrap.append(box);
@@ -416,7 +425,7 @@ function chooseMachine(id) {
   const nt = newTrack(id);
   const first = presetsOf(id)[0];
   if (first && id !== 'REPLIK8') applyPreset(nt, first);
-  nt.steps = t.steps; nt.len = t.len;
+  nt.steps = t.steps; nt.len = t.len; nt.algo = t.algo ? { ...t.algo } : null;
   // (a kit's pads are not notes of a scale: going to or from one, the pattern starts empty)
   if ((t.m === 'REPLIK8' && isKit(t)) !== (id === 'REPLIK8')) nt.steps = {};
   S.p.tracks[S.sel] = nt;
@@ -495,26 +504,42 @@ function audition(deg = 0) {
   audio.send({ type: 'audition', t: S.sel, midi: midiOf(t, isKit(t) ? (S.padSel[S.sel] || 0) : deg), vel: 0.85, hold: 0.35 });
 }
 function midiOf(t, deg) {
-  if (isKit(t)) return 36 + deg;
+  if (isKit(t)) return 36 + (((deg % 16) + 16) % 16);
   const sc = scaleOf(S.p.scale), m = machineOf(t.m);
-  return m.base + 12 * t.oct + S.p.root + degToSemi(deg, sc.iv);
+  return m.base + 12 * t.oct + (m.nr ? 0 : S.p.root) + degToSemi(deg, sc.iv);
 }
 function degName(t, deg) {
+  // (the HEX drums: their scale's degrees from their own pitch)
+  if (machineOf(t.m).nr) return deg === 0 ? '0' : (deg > 0 ? '+' : '−') + Math.abs(deg);
   if (isKit(t)) { const k = t.kit && KITS[t.kit]; if (k) return k[deg] ? k[deg].label : ''; const key = t.smp[deg]; return key ? (key.startsWith('smp:') ? ((S.p.samples[key.slice(4)] || {}).name || 'SMP') : key.split('/').pop().replace(/^\d+-|\.wav$/g, '').toUpperCase()) : '—'; }
   const m = midiOf(t, deg);
   return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
 }
 
-// ---- SEQ: eight steps a page, eight notes of the scale (or eight pads)
+// ---- SEQ: eight steps a page, eight notes of the scale (or eight pads); or (0.2.0) ALGO, the track's rules
 let gridCells = [];
+// STEP | ALGO: how the track makes its notes
+function seqModeKeys() {
+  const t = tr(), al = isAlgo(t);
+  const go = on => {
+    if (on === isAlgo(t)) return;
+    if (on) algoOn(t, isKit(t) || !!mach().drum); else t.algo.on = 0;
+    pushSeq(S.sel); touched(S.sel); renderTracks(); renderMain();
+    popValue('SEQ', on ? 'ALGO · RULES' : 'STEPS · BY HAND');
+  };
+  return [h('button', { class: 'key seg' + (al ? '' : ' on'), onclick: () => go(false) }, 'STEP'), h('button', { class: 'key seg' + (al ? ' on' : ''), onclick: () => go(true) }, 'ALGO')];
+}
 function renderSeq(m) {
+  if (isAlgo()) return renderAlgo(m);
   const t = tr(), M = mach(), kit = isKit(t), sc = scaleOf(S.p.scale), n = sc.iv.length;
   const pages = t.len / 8;
   if (S.seqPage >= pages) S.seqPage = 0;
   const off = S.rowOff[S.sel] ?? (kit ? 0 : 0);
-  const sub = h('div', { class: 'sub' },
+  const sub = h('div', { class: 'sub tight' },
+    ...seqModeKeys(),
+    h('span', { class: 'gap' }),
     ...Array.from({ length: pages }, (_, p) => h('button', { class: 'key' + (p === S.seqPage ? ' on' : ''), onclick: () => { S.seqPage = p; renderMain(); } }, String(p + 1))),
-    h('button', { class: 'key', onclick: () => { const i = LENS.indexOf(t.len); setLength(t, LENS[(i + 1) % LENS.length]); pushSeq(S.sel); touched(S.sel); renderMain(); } }, t.len + ' STEPS'),
+    h('button', { class: 'key', onclick: () => { const i = LENS.indexOf(t.len); setLength(t, LENS[(i + 1) % LENS.length]); pushSeq(S.sel); touched(S.sel); renderMain(); } }, 'LEN ' + t.len),
     h('span', { class: 'sp' }),
     h('button', { class: 'key', onclick: () => { S.rowOff[S.sel] = kit ? Math.max(0, off - 8) : off - (n >= 7 ? 3 : 2); renderMain(); } }, kit ? 'A' : '▼'),
     h('button', { class: 'key', onclick: () => { S.rowOff[S.sel] = kit ? Math.min(8, off + 8) : off + (n >= 7 ? 3 : 2); renderMain(); } }, kit ? 'B' : '▲'),
@@ -532,6 +557,60 @@ function renderSeq(m) {
   seqPointer(grid);
   m.append(sub, grid);
   paintSeq();
+}
+// ALGO: the ring of the rhythm (its pulses, accents, repeats, where it is), the pool of notes, the rules on three
+// pages of eight. BAKE writes what the rules play into steps (and goes back to STEP, to edit by hand)
+let algoScreen = null, algoCache = { key: '', pl: null };
+function algoPlanOf(t) {
+  const n = scaleOf(S.p.scale).iv.length, key = JSON.stringify(t.algo) + n + isKit(t);
+  if (algoCache.key !== key) algoCache = { key, pl: algoPlan(t.algo, n, isKit(t)) };
+  return algoCache.pl;
+}
+function renderAlgo(m) {
+  const t = tr(), pi = Math.min(S.algoPage[S.sel] || 0, ALGO_PAGES.length - 1);
+  const sub = h('div', { class: 'sub tight' },
+    ...seqModeKeys(),
+    h('span', { class: 'gap' }),
+    ...ALGO_PAGES.map((p, i) => h('button', { class: 'key' + (i === pi ? ' on' : ''), onclick: () => { S.algoPage[S.sel] = i; renderMain(); } }, p.id)),
+  );
+  const cv = h('canvas');
+  const ring = h('div', { class: 'ring' }, cv, h('button', { class: 'key bake', onclick: e => bakeAlgo(e.currentTarget) }, 'BAKE'));
+  // the pool: eight degrees over PITCH (a kit's: eight pads) that the phrase walks
+  const pool = h('div', { class: 'pool' }, h('span', { class: 'lab' }, isKit(t) ? 'PADS' : 'POOL'));
+  const d = algoPlanOf(t).d;
+  for (let sl = 0; sl < 8; sl++) {
+    const on = (t.algo.pool >> sl) & 1;
+    const b = h('button', { class: 'key' + (on ? ' on' : '') }, degName(t, d.pitch + sl));
+    b.addEventListener('click', () => {
+      let p = t.algo.pool ^ (1 << sl); if (!p) p = 1 << sl;
+      t.algo.pool = p; pushSeq(S.sel); touched(S.sel);
+      [...pool.querySelectorAll('.key')].forEach((x, j) => x.classList.toggle('on', !!((p >> j) & 1)));
+      if (!S.playing) audition(d.pitch + sl);
+    });
+    pool.append(b);
+  }
+  const box = h('div', { class: 'knobs mini' });
+  knobEls = [];
+  for (const k of ALGO_PAGES[pi].knobs) {
+    const el = makeKnob(k, () => S.sel, { done: () => { if (k.key === 'pitch') renderMain(); } });
+    box.append(el.el); knobEls.push(el);
+  }
+  m.append(sub, h('div', { class: 'algo' }, ring, pool, box));
+  gridCells = [];
+  requestAnimationFrame(() => { algoScreen = new PixelScreen(cv, 2); knobEls.forEach(k => k.draw()); });
+}
+function bakeAlgo(btn) {
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = '1'; btn.textContent = 'BAKE?'; btn.classList.add('live');
+    setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'BAKE'; btn.classList.remove('live'); } }, 1800);
+    return;
+  }
+  const t = tr(), pl = algoPlanOf(t), cyc = pl.d.N * pl.d.div;
+  const len = LENS.find(L => L >= cyc) || LENS[LENS.length - 1];
+  t.steps = algoBake(t.algo, scaleOf(S.p.scale).iv.length, isKit(t), len);
+  t.len = len; t.locks = {}; t.algo.on = 0;
+  pushSeq(S.sel); touched(S.sel); renderTracks(); renderMain();
+  popValue('BAKED', len + ' STEPS');
 }
 function paintSeq() {
   const t = tr();
@@ -745,6 +824,10 @@ function makeKnob(k, trackOf, io) {
   const cv = h('canvas'), val = h('span'), lab = h('b', {}, k.label);
   const el = h('div', { class: 'knob' }, h('div', { class: 'dial' }, cv), h('div', { class: 'kt' }, lab, val));
   let S2 = null, drag = null, sz = '';
+  // a stepped knob: its count, the step a value is on, a step's value (vals: the values the engine expects, IMPAKT's)
+  const nSteps = k.vals ? k.vals.length : k.steps;
+  const stepOf = v => k.vals ? k.vals.reduce((b, x, j) => Math.abs(x - v) < Math.abs(k.vals[b] - v) ? j : b, 0) : Math.min(nSteps - 1, Math.floor(v * nSteps));
+  const valOf = i => k.vals ? k.vals[i] : (i + 0.5) / nSteps;
   const draw = () => {
     const r = cv.getBoundingClientRect(), key = Math.round(r.width) + 'x' + Math.round(r.height);
     if (!S2 || key !== sz) { S2 = new PixelScreen(cv, 2); sz = key; }
@@ -760,8 +843,8 @@ function makeKnob(k, trackOf, io) {
       S2.dot(cx + Math.cos(a) * R, cy + Math.sin(a) * R, lit ? on : off);
     }
     // the pointer, or a stepped knob's notches
-    if (k.steps && k.steps <= 16) {
-      const n = k.steps, i = Math.min(n - 1, Math.floor(v * n));
+    if (nSteps && nSteps <= 16) {
+      const n = nSteps, i = stepOf(v);
       for (let j = 0; j < n; j++) { const a = Math.PI * 0.75 + (n > 1 ? j / (n - 1) : 0.5) * Math.PI * 1.5; S2.dot(cx + Math.cos(a) * (R - 3), cy + Math.sin(a) * (R - 3), j === i ? on : off); }
       const a = Math.PI * 0.75 + (n > 1 ? i / (n - 1) : 0.5) * Math.PI * 1.5;
       S2.line(cx, cy, cx + Math.cos(a) * (R - 5), cy + Math.sin(a) * (R - 5), on);
@@ -784,17 +867,17 @@ function makeKnob(k, trackOf, io) {
     const dy = drag.y - e.clientY + (e.clientX - drag.x) * 0.6;
     if (Math.abs(dy) > 5) drag.moved = true;
     if (!drag.moved) return;
-    let v = clamp(drag.v + dy / 200, 0, 1);
-    if (k.steps) v = (Math.min(k.steps - 1, Math.floor(v * k.steps)) + 0.5) / k.steps;
+    let v = clamp(drag.v + dy / (nSteps > 16 ? 320 : 200), 0, 1);
+    if (nSteps) v = valOf(Math.min(nSteps - 1, Math.floor(v * nSteps)));
     if (Math.abs(v - get()) > 1e-4) {
       set(v); draw(); popValue(k.label, fmtV(k, v, trackOf()));
-      if (k.src === 'ip' && k.key === 3) knobEls.forEach(x => x.draw());   // (EPROM's family names its waves)
+      if ((k.src === 'ip' && k.key === 3) || (k.src === 'al' && k.key === 'steps')) knobEls.forEach(x => x.draw());   // (EPROM's family names its waves; STEPS, PULSES')
     }
   });
   const up = () => {
-    if (drag && !drag.moved && k.steps) {
-      const i = (Math.min(k.steps - 1, Math.floor(get() * k.steps)) + 1) % k.steps;
-      const v = (i + 0.5) / k.steps; set(v); draw(); popValue(k.label, fmtV(k, v, trackOf()));
+    if (drag && !drag.moved && nSteps) {
+      const i = (stepOf(get()) + 1) % nSteps;
+      const v = valOf(i); set(v); draw(); popValue(k.label, fmtV(k, v, trackOf()));
       knobEls.forEach(x => x.draw());
     }
     if (drag && io && io.done) io.done();
@@ -957,9 +1040,9 @@ function popValue(label, value) {
 // ------------------------------------------------------------------------------------------------ the frame loop
 audio.onTick(d => {
   S.tick = d;
-  S.step = d.step; S.playing = d.playing;
+  S.step = d.step; S.playing = d.playing; S.tickAt = performance.now() - (d.frac || 0) * 15000 / (S.p ? S.p.bpm : 120);
   for (let i = 0; i < 8; i++) {
-    const hits = d.tr[i * 9 + 1];
+    const hits = d.tr[i * TRI + 1];
     if (hits !== S.lastHits[i]) { S.lastHits[i] = hits; S.flash[i] = performance.now(); }
   }
 });
@@ -972,7 +1055,7 @@ function frame(now) {
   for (let i = 0; i < nav.length; i++) {
     const on = now - S.flash[i] < 90;
     nav[i].classList.toggle('flash', on);
-    if (d) nav[i].querySelector('.lv').style.height = Math.min(100, d.tr[i * 9] * 160) + '%';
+    if (d) nav[i].querySelector('.lv').style.height = Math.min(100, d.tr[i * TRI] * 160) + '%';
   }
   // the playhead
   if (S.mode === 'SEQ' && gridCells.length) {
@@ -982,12 +1065,18 @@ function frame(now) {
       if (ph !== c.classList.contains('ph')) { c.classList.toggle('ph', ph); if (ph && c.classList.contains('on')) { c.classList.remove('hit'); void c.offsetWidth; c.classList.add('hit'); } }
     }
   }
+  // ALGO's ring
+  if (S.mode === 'SEQ' && algoScreen && isAlgo() && algoScreen.c.isConnected) {
+    const t = tr(), pl = algoPlanOf(t);
+    const pos16 = S.playing && S.step >= 0 ? S.step + clamp((now - S.tickAt) / 1000 * (S.p.bpm / 15), 0, 1.5) : -1;
+    drawAlgo(algoScreen, pl, pos16, now / 1000, S.algoFx, (k, at) => stepEvents(pl, k, at), PHRASES[pl.d.phrase], DIVS.find(x => x[1] === pl.d.div)[0]);
+  }
   // the kit's pads flash with their hits
   // the screen
   if (screen && d) {
     screen.clear();
     const t = tr(), M = mach();
-    const info = d.tr.subarray ? d.tr.subarray(S.sel * 9, S.sel * 9 + 9) : d.tr.slice(S.sel * 9, S.sel * 9 + 9);
+    const info = d.tr.subarray ? d.tr.subarray(S.sel * TRI, S.sel * TRI + TRI) : d.tr.slice(S.sel * TRI, S.sel * TRI + TRI);
     const key = t.m === 'REPLIK8' ? (isKit(t) ? t.smp[S.padSel[S.sel] || 0] : t.smp[0]) : null;
     drawMachine(screen, t.m, { info, ip: d.ip, track: t, peaks: key ? peaksOf.get(key) : null, sampleName: key ? degName(t, isKit(t) ? (S.padSel[S.sel] || 0) : 0) : '' }, now / 1000);
     const hd = $('.screen .hd');
@@ -996,10 +1085,10 @@ function frame(now) {
     if (now > S.popUntil) $('.pop').classList.remove('on');
   }
   // the machine tiles
-  if (S.mode === 'MACH') for (const x of tiles) if (x.S) drawTile(x.S, x.id, now / 1000, x.id === tr().m, d ? d.tr[S.sel * 9] : 0);
+  if (S.mode === 'MACH') for (const x of tiles) if (x.S) drawTile(x.S, x.id, now / 1000, x.id === tr().m, d ? d.tr[S.sel * TRI] : 0);
   // the mixer's levels and the master's meters
   if (S.mode === 'MIX' && d) {
-    faderEls.forEach((f, i) => { f.lvl.style.height = Math.min(100, d.tr[i * 9] * 140) + '%'; });
+    faderEls.forEach((f, i) => { f.lvl.style.height = Math.min(100, d.tr[i * TRI] * 140) + '%'; });
     if (meterEl) {
       meterEl.querySelector('.o').style.width = Math.round(Math.min(1, d.mi[0]) * 40) + 'px';
       meterEl.querySelector('.c').style.width = Math.round(Math.min(20, d.mi[1]) * 2) + 'px';

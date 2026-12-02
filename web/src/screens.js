@@ -49,7 +49,119 @@ export function drawMachine(S, mid, d, t) {
     case 'TAURUS': return taurus(S, d, t, W, H, lvl);
     case 'MUTANT': return mutant(S, d, t, W, H, lvl);
     case 'REPLIK8': return replik(S, d, t, W, H, lvl);
+    case 'SY·RAW': return syraw(S, d, t, W, H, lvl);
+    case 'HEX·BD': case 'HEX·SD': case 'HEX·TM': return hex(S, d, t, W, H, lvl, mid);
+    case 'JUNO': return juno(S, d, t, W, H, lvl);
   }
+}
+
+// (0.2.0) SY·RAW: its two oscillators on a scope (the second detuned, or reset by the first: SYNC), the swarm's shimmer,
+// and the voice filter's curve opening with its envelope
+const P_IP = { A: 3, B: 4, C: 5, D: 6, E: 7, F: 8, FREQ: 10, RES: 11, FENV: 12 };
+function syraw(S, d, t, W, H, lvl) {
+  const ip = (d.track && d.track.ip) || {}, info = d.info || [];
+  const env = info[4] || 0, fenv = info[5] || 0, on = info[10] > 0.5 && env > 0.01;
+  const wave = ip[P_IP.A] ?? 0.2, det = ip[P_IP.B] ?? 0.4, sync = ip[P_IP.C] ?? 0, swarm = ip[P_IP.D] ?? 0, pw = 0.5 - 0.45 * (ip[P_IP.F] ?? 0.3);
+  const sw = Math.floor(W * 0.6), y0 = 4, h = H - 12, mid = y0 + h / 2, amp = (h / 2 - 1) * (on ? 0.35 + 0.65 * env : 0.3);
+  S.frame(1, y0 - 2, sw, h + 4, DIMMER);
+  const osc = (ph, w) => { ph -= Math.floor(ph); const saw = 2 * ph - 1, pul = ph < pw ? 1 : -1; return saw + (pul - saw) * w; };
+  const r2 = 1 + det * det * 0.03 + (sync > 0.01 ? sync * 7 : 0), drift = t * det * 2;
+  let p1 = null, p2 = null;
+  for (let x = 0; x < sw - 2; x++) {
+    const ph = x / (sw - 2) * 2.5 + (on ? t * 0.7 : 0);
+    const a = osc(ph, wave);
+    const ph2 = sync > 0.01 ? (ph - Math.floor(ph)) * r2 : ph * r2 + drift;
+    const b = osc(ph2, wave);
+    const y1 = mid - a * amp, y2 = mid - b * amp * 0.8;
+    if (p1 !== null) { S.line(x + 1, p1, x + 2, y1, on ? AMBER : DIM); S.line(x + 1, p2, x + 2, y2, DIM); }
+    p1 = y1; p2 = y2;
+    if (swarm > 0.01 && (x + Math.floor(t * 30)) % 7 === 0) S.dot(x + 2, mid - osc(ph * 1.01 + t, 0) * amp * 1.05, on ? AMBER2 : DIMMER);
+  }
+  // the filter's curve: flat, its peak, its fall (its cutoff moves with the envelope)
+  const fx = sw + 4, fw = W - fx - 2, fc = Math.min(1, Math.max(0, (ip[P_IP.FREQ] ?? 1) + ((ip[P_IP.FENV] ?? 0.5) - 0.5) * 2 * fenv)), res = ip[P_IP.RES] ?? 0.1;
+  const cxp = fx + Math.round(fc * (fw - 1));
+  let prev = null;
+  for (let x = 0; x < fw; x++) {
+    const u = (fx + x - cxp) / Math.max(1, fw * 0.25);
+    let g = u < 0 ? 1 : Math.max(0, 1 - u * 1.6);
+    g += res * 1.6 * Math.exp(-u * u * 18);
+    const y = y0 + h - 1 - Math.min(h - 1, g * (h * 0.55));
+    if (prev !== null) S.line(fx + x - 1, prev, fx + x, y, on ? AMBER : DIM);
+    prev = y;
+  }
+  S.rect(cxp, y0, 1, h, on && fenv > 0.05 ? RED : DIMMER);
+  S.text(sync > 0.01 ? 'SYNC' : det > 0.05 ? 'DETUNE' : 'RAW', fx, H - 7, on ? AMBER : DIM);
+}
+
+// the HEX kit: the hexagonal pad (struck: it lights and shakes), the pitch's bend falling, the click, tone and noise
+function hexPts(cx, cy, r) { const P = []; for (let i = 0; i < 6; i++) { const a = (-90 + i * 60) * Math.PI / 180; P.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); } return P; }
+function hexDraw(S, cx, cy, r, col, fill) {
+  const P = hexPts(cx, cy, r);
+  if (fill) for (let y = -r; y <= r; y++) { const w = Math.round((r - Math.abs(y) * 0.5) * 0.87); S.rect(cx - w, cy + y, 2 * w + 1, 1, fill); }
+  for (let i = 0; i < 6; i++) { const a = P[i], b = P[(i + 1) % 6]; S.line(a[0], a[1], b[0], b[1], col); }
+}
+function hex(S, d, t, W, H, lvl, mid) {
+  const ip = (d.track && d.track.ip) || {}, info = d.info || [];
+  const env = info[4] || 0, click = info[7] || 0, bend = info[8] || 0, on = info[10] > 0.5 && env > 0.01;
+  const bal = ip[P_IP.C] ?? 0.5;
+  // the pad(s): one for the kick and the snare, three for the toms (the size played lit)
+  const R = Math.floor(H / 2) - 3, shake = on ? Math.round((Math.sin(t * 90) * 1.2) * env) : 0;
+  if (mid === 'HEX·TM') {
+    const size = Math.min(2, Math.floor((ip[P_IP.F] ?? 0.5) * 3));
+    let xr = 2;
+    [[0.42, 0], [0.62, 1], [0.86, 2]].forEach(([k, i], j) => {
+      const r = Math.max(3, Math.round(R * k)), x = xr + r + (i === size ? shake : 0);
+      xr += 2 * r + 2;
+      hexDraw(S, x, H / 2 + (2 - j) * 2 - 2, r, i === size && on ? AMBER2 : DIM, i === size && on ? (env > 0.5 ? AMBER : '#3a2700') : null);
+    });
+  } else {
+    hexDraw(S, 4 + R + shake, H / 2 - 1, R, on ? AMBER2 : DIM, on ? (env > 0.6 ? AMBER : env > 0.2 ? '#6a4800' : '#2a1d00') : DIMMER);
+    if (mid === 'HEX·SD') for (let i = 0; i < 18; i++) { const x = 4 + R + (Math.sin(i * 7.1 + t * 40) * R * 0.6), y = H / 2 - 1 + Math.cos(i * 3.3 + t * 33) * R * 0.5; if (on && env * bal > (i / 18) * 0.6) S.dot(x, y, '#000'); }
+  }
+  // the bend: the pitch falling (or rising) from the hit, drawn as it goes
+  const x0 = Math.floor(W * 0.5), w = W - x0 - 3, y0 = 4, h = H - 14;
+  S.frame(x0 - 1, y0 - 1, w + 2, h + 2, DIMMER);
+  const dir = (ip[P_IP.B] ?? 0.5) - 0.5;
+  let prev = null;
+  for (let x = 0; x < w; x++) {
+    const u = x / w, e = Math.exp(-u * 5);
+    const y = y0 + h / 2 - dir * 2 * e * (h / 2 - 1);
+    if (prev !== null) S.line(x0 + x - 1, prev, x0 + x, y, on && u < 1 - bend * 0.5 ? AMBER : DIM);
+    prev = y;
+  }
+  // tone / noise, the click
+  const bw = Math.round(w * (1 - bal)), nw = w - bw;
+  S.rect(x0, H - 8, bw, 2, on ? AMBER : DIM);
+  for (let x = 0; x < nw; x++) if (((x * 7 + Math.floor(t * 50)) % 3) === 0) S.dot(x0 + bw + x, H - 8 + (x & 1), on ? AMBER2 : DIM);
+  if (click > 0.05) S.text('CLICK', x0 + w, y0, RED, 1, 'right');
+}
+
+// JUNO: its six voices (their envelopes, as sliders), the cutoff, the chorus's two taps swaying apart
+function juno(S, d, t, W, H, lvl) {
+  const info = d.info || [];
+  const n = info[4] | 0, cut = info[12] || 0, cm = Math.min(3, Math.floor((info[14] || 0) * 4));
+  const x0 = 3, bw = Math.max(3, Math.floor((W * 0.5 - 6) / 6) - 1), y0 = 4, h = H - 13;
+  for (let v = 0; v < 6; v++) {
+    const e = Math.min(1, info[5 + v] || 0), x = x0 + v * (bw + 2), hh = Math.round(e * (h - 2));
+    S.frame(x, y0, bw, h, DIMMER);
+    if (hh > 0) S.rect(x + 1, y0 + h - 1 - hh, bw - 2, hh, e > 0.6 ? AMBER2 : AMBER);
+    S.text(String(v + 1), x + bw / 2, y0 + h + 2, e > 0.01 ? AMBER : DIM, 1, 'center');
+  }
+  // the cutoff: a slider's cap
+  const cx = x0 + 6 * (bw + 2) + 3;
+  S.rect(cx + 1, y0, 1, h, DIMMER);
+  S.rect(cx - 1, y0 + h - 2 - Math.round(cut * (h - 3)), 5, 2, n ? RED : DIM);
+  // the chorus: two lines, one delay's two taps, swaying opposite ways (I slow, II faster, I+II a quick shimmer)
+  const sx = cx + 8, sw = W - sx - 2, mid = y0 + h / 2;
+  const rate = cm === 1 ? 0.513 : cm === 2 ? 0.863 : 9.75, depth = cm === 3 ? 1.2 : 4;
+  for (let x = 0; x < sw; x++) {
+    const sway = cm ? Math.sin(t * rate * Math.PI * 2) * depth : 0;
+    const y1 = mid - 4 + Math.sin(x * 0.35 + t * 3) * (1 + lvl * 3) + sway * (x / sw);
+    const y2 = mid + 4 + Math.sin(x * 0.35 + t * 3 + 0.6) * (1 + lvl * 3) - sway * (x / sw);
+    S.dot(sx + x, y1, n ? AMBER : DIM);
+    if (cm) S.dot(sx + x, y2, n ? AMBER2 : DIM);
+  }
+  S.text(['CHORUS OFF', 'CHORUS I', 'CHORUS II', 'CHORUS I+II'][cm], sx, H - 7, cm ? AMBER : DIM);
 }
 
 function eprom(S, d, t, W, H, lvl) {
@@ -249,6 +361,26 @@ export function drawTile(S, mid, t, on, lvl = 0) {
       for (let i = 0; i < 60; i++) { const u = i / 60 * Math.PI * 2; const x = cx + Math.sin(3 * u + t) * 10, y = cy + Math.sin(2 * u + Math.sin(t * 1.3) * 2) * 7; if (px !== null) S.line(px, py, x, y, i % 2 ? DIM : col); px = x; py = y; }
       break;
     }
+    case 'SY·RAW': {
+      for (let x = -12; x < 12; x++) {
+        const ph = (x + 12) / 12 + t * 0.4, a = 2 * (ph - Math.floor(ph)) - 1, ph2 = ph * 1.04 + t * 0.2, b = 2 * (ph2 - Math.floor(ph2)) - 1;
+        S.dot(cx + x, cy - a * 5, col); if (x & 1) S.dot(cx + x, cy - b * 5, DIM);
+      }
+      break;
+    }
+    case 'HEX·BD': case 'HEX·SD': case 'HEX·TM': {
+      const k = mid === 'HEX·TM' ? 3 : 1, beat = (t * 2) % 1, hit = beat < 0.15;
+      for (let j = 0; j < k; j++) {
+        const r = k === 1 ? 8 : 3 + j * 2, x = k === 1 ? cx : cx - 9 + j * 8, P = hexPts(x, cy, r);
+        for (let i = 0; i < 6; i++) S.line(P[i][0], P[i][1], P[(i + 1) % 6][0], P[(i + 1) % 6][1], hit && (k === 1 || j === Math.floor(t * 2) % 3) ? AMBER2 : col);
+      }
+      if (mid === 'HEX·SD' && hit) for (let i = 0; i < 10; i++) S.dot(cx + Math.sin(i * 5.3 + t * 30) * 5, cy + Math.cos(i * 2.1 + t * 20) * 4, AMBER2);
+      break;
+    }
+    case 'JUNO': {
+      for (let i = 0; i < 6; i++) { const v = (Math.sin(t * 1.5 + i * 0.9) + 1) * 0.5; S.rect(cx - 12 + i * 4, cy - 6, 1, 12, DIM); S.rect(cx - 13 + i * 4, cy + 5 - Math.round(v * 10), 3, 2, i % 2 ? AMBER2 : col); }
+      break;
+    }
     case 'REPLIK8': {
       S.frame(cx - 12, cy - 7, 24, 14, col);
       for (const rx of [cx - 5, cx + 5]) for (let a = 0; a < 5; a++) { const th = a / 5 * Math.PI * 2 + t * 3; S.dot(rx + Math.cos(th) * 3, cy - 1 + Math.sin(th) * 3, col); }
@@ -273,4 +405,63 @@ export function drawRing(c, sum, cur, t = 0) {
   }
   g.fillStyle = cur ? AMBER : '#555'; g.font = '700 ' + Math.round(11 * dpr) + 'px Silk, monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(sum ? String(sum.bpm) : '', cx, cy);
+}
+
+// (0.2.0) ALGO's ring: the rhythm's steps round a circle (its pulses lit, the accents brighter, the repeats as dots
+// toward the middle), the arm that sweeps it as it plays, a ripple from each pulse it plays and, inside, the pool of
+// notes with the one just played. pl: algo.js plan; pos16: where the transport is (16ths, -1 stopped)
+export function drawAlgo(S, pl, pos16, t, fx, eventsAt, phraseName, divName) {
+  S.clear();
+  const { d, hits, acc, L } = pl;
+  const W = S.W, H = S.H, cx = Math.floor(W / 2), cy = Math.floor(H / 2), R = Math.max(8, Math.min(cx - 2, cy - 3));
+  const N = d.N, playing = pos16 >= 0;
+  const kpos = playing ? pos16 / d.div : -1, ki = Math.floor(kpos), cur = playing ? ((ki % N) + N) % N : -1;
+  // a pulse just reached: its ripple, its note
+  if (playing && ki !== fx.last) {
+    fx.last = ki;
+    if (hits[cur] || d.rnd > 0) {
+      const ev = eventsAt(ki, ki * d.div);
+      if (ev.length) { fx.at = t; fx.i = cur; fx.deg = ev[0].deg - d.pitch; fx.n = ev.length; }
+    }
+  }
+  if (!playing) fx.last = -1;
+  const age = t - fx.at, rip = playing && age < 0.45 ? age / 0.45 : -1;
+  // the ripple (Elektron's flash): a ring growing out of the middle, dithered as it fades
+  if (rip >= 0) {
+    const rr = R * (0.25 + 0.85 * rip), nn = Math.round(rr * 5);
+    for (let q = 0; q < nn; q++) { if (rip > 0.5 && (q & 1)) continue; const a = q / nn * Math.PI * 2; S.dot(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr, rip < 0.3 ? AMBER2 : DIM); }
+  }
+  // the arm
+  if (playing) {
+    const a = -Math.PI / 2 + Math.PI * 2 * ((((kpos % N) + N) % N) / N);
+    S.line(cx, cy, cx + Math.cos(a) * (R - 4), cy + Math.sin(a) * (R - 4), DIM);
+  }
+  // the steps
+  for (let i = 0; i < N; i++) {
+    const a = -Math.PI / 2 + Math.PI * 2 * i / N, x = cx + Math.cos(a) * R, y = cy + Math.sin(a) * R;
+    const here = i === cur, lit = here && rip >= 0 && fx.i === i && age < 0.15;
+    if (hits[i]) {
+      const s = acc[i] && d.acc > 0 ? 4 : 3;
+      S.rect(x - s / 2, y - s / 2, s + 1, s + 1, lit ? WHITE : here ? AMBER2 : acc[i] && d.acc > 0 ? AMBER2 : AMBER);
+      for (let q = 1; q <= Math.min(4, d.rep); q++) S.dot(cx + Math.cos(a) * (R - 3 - q * 2), cy + Math.sin(a) * (R - 3 - q * 2), here ? AMBER : DIM);
+    } else S.dot(x, y, here ? AMBER : DIM);
+  }
+  // the pool, inside: a dot a note, the one just played lit
+  const m = L.length, ri = R * 0.42;
+  for (let q = 0; q < m; q++) {
+    const a = Math.PI * 0.75 + (m > 1 ? q / (m - 1) : 0.5) * Math.PI * 1.5;
+    const on = rip >= 0 && L[q] === fx.deg;
+    S.rect(cx + Math.cos(a) * ri - (on ? 1 : 0), cy + Math.sin(a) * ri - (on ? 1 : 0), on ? 3 : 1, on ? 3 : 1, on ? AMBER2 : DIM);
+  }
+  S.text(d.P + '/' + N, cx, cy - 3, AMBER, 1, 'center');
+  // the sides: what the rules are
+  const lx = 3, rx = W - 3;
+  S.text('ALGO', lx, 2, AMBER);
+  S.text(divName, lx, 10, DIM);
+  if (d.rep) S.text('×' + d.rep, lx, 18, DIM);
+  if (d.rnd > 0) S.text('RND ' + Math.round(d.rnd * 100), lx, H - 15, playing && Math.floor(t * 4) % 2 ? AMBER : DIM);
+  S.text(d.cyc ? 'CYC ' + (playing ? (Math.floor(Math.max(0, ki) / N) % d.cyc) + 1 : 1) + '/' + d.cyc : 'CYC ∞', lx, H - 7, DIM);
+  S.text(phraseName, rx, 2, AMBER, 1, 'right');
+  S.text(d.voicing > 1 ? d.voicing + ' NOTES' : 'MONO', rx, 10, DIM, 1, 'right');
+  S.text(m + ' IN POOL', rx, 18, DIM, 1, 'right');
 }

@@ -2,6 +2,7 @@
 // the project's settings. Knob values are 0..1 everywhere (as the engine keeps them).
 import { IMPAKT_PARAM as P, IMPAKT_DEFAULTS, IMPAKT_PRESETS } from './data/impakt_presets.js';
 import { KITS } from './data/kits.js';
+import { FMT as AFMT, PHRASES, STYLES, HARMS, GROOVES } from './algo.js';
 export { P, IMPAKT_PRESETS, KITS };
 
 // ---------------------------------------------------------------------------------------------------------- scales
@@ -70,6 +71,14 @@ const CHOIR_SHIMS = ['OFF', 'OCT↑', '5TH↑', 'OCT↓'];
 const morph = L => v => { const w = Math.min(1, Math.max(0, v)) * (L.length - 1), i = Math.round(w); return Math.abs(w - i) < 0.1 ? L[i] : L[Math.floor(w)] + '›' + L[Math.min(L.length - 1, Math.floor(w) + 1)]; };
 const tune = bip(24);
 const dec10 = v => v >= 0.99 ? 'HOLD' : sec(0.01 * Math.pow(400, v));
+// (0.2.0) the HEX kit's texts (IMPAKT's: the noise filter's cutoff, BEND: right of 12 o'clock the hit drops, BAL)
+const hexF = v => hz(150 * Math.pow(93, v));
+const bend = v => { const o = (v - 0.5) * 4; return Math.abs(o) < 0.04 ? 'FLAT' : (o > 0 ? '↓ ' : '↑ ') + Math.abs(o).toFixed(1) + 'oct'; };
+const bal = v => v < 0.02 ? 'TONE' : v > 0.98 ? 'NOISE' : 'N ' + Math.round(v * 100) + '%';
+// SY·RAW's and the HEX kit's voice filter (IMPAKT's track filter: MS-20, its envelope). TYPE keeps IMPAKT's values
+const VF_KNOBS = () => [k('TYPE', 'ip', P.FTYP, list(['LP', 'BP', 'HP']), { vals: [0.125, 0.375, 0.625] }), k('CUTOFF', 'ip', P.FREQ, v => v >= 0.995 ? 'OPEN' : hz(20 * Math.pow(2, v * 9.9658))),
+  k('RESO', 'ip', P.RES), k('ENV', 'ip', P.FENV, v => { const x = Math.round((v - 0.5) * 200); return x === 0 ? '0' : (x > 0 ? '+' : '−') + Math.abs(x) + '%'; }, { bip: true }),
+  k('ENV DEC', 'ip', P.FDEC, v => sec(0.005 * Math.pow(400, v)))];
 
 export const MACHINES = [
   { id: 'EPROM', name: 'EPROM', long: '8-BIT ROM · ANALOG VCO', mono: true, base: 48, color: '#ffb000',
@@ -131,6 +140,47 @@ export const MACHINES = [
         k('RESO', 'kp', 10), k('ENV', 'kp', 11, bip(7, 'oct'), { bip: true }), k('ENV DEC', 'kp', 12, v => sec(0.01 * Math.pow(300, v))), k('DRIVE', 'kp', 13, off(pct)),
         k('TYPE', 'kp', 14, list(['LP', 'BP', 'HP', 'NOTCH']), st(4))] },
     ] },
+  // (0.2.0) IMPAKT's raw VA, through IMPAKT's voice filter
+  { id: 'SY·RAW', name: 'SY·RAW', long: 'RAW VA · SYNC · SWARM', mono: true, base: 36, color: '#ffc640',
+    pages: [
+      { id: 'VA', knobs: [k('WAVE', 'ip', P.A, v => v < 0.02 ? 'SAW' : v > 0.98 ? 'PULSE' : 'S›P ' + pct(v)), k('DETUNE', 'ip', P.B, off(v => Math.round(v * v * 50) + 'ct')),
+        k('SYNC', 'ip', P.C, v => v <= 0.01 ? 'OFF' : '×' + (1 + 7 * v).toFixed(2)), k('SWARM', 'ip', P.D, off(pct)), k('SUB', 'ip', P.E, off(pct)),
+        k('WIDTH', 'ip', P.F, v => Math.round((0.5 - 0.45 * v) * 100) + '%'), k('DECAY', 'ip', P.DEC, dec10), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
+      { id: 'FILTER', knobs: VF_KNOBS() },
+    ] },
+  // the HEX kit: IMPAKT's hexagonal-pad analog drums (triangle VCO + transistor noise through a 4-pole, BAL between
+  // them, CLICK, BEND timed by DECAY; harder hits brighter); they play the scale's degrees from their own pitch
+  { id: 'HEX·BD', name: 'HEX·BD', long: 'HEX ANALOG KICK · NOISE · BEND', mono: true, base: 60, nr: true, drum: true, color: '#ff9d2e',
+    pages: [
+      { id: 'KICK', knobs: [k('FILTER', 'ip', P.A, hexF), k('BEND', 'ip', P.B, bend, { bip: true }), k('BALANCE', 'ip', P.C, bal), k('CLICK', 'ip', P.D),
+        k('SWEEP', 'ip', P.E, off(pct)), k('ATTACK', 'ip', P.F, off(v => (2 * v).toFixed(1) + 'oct')), k('DECAY', 'ip', P.DEC, v => sec(0.05 * Math.pow(40, v))), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
+      { id: 'FILTER', knobs: VF_KNOBS() },
+    ] },
+  { id: 'HEX·SD', name: 'HEX·SD', long: 'HEX ANALOG SNARE · NOISE · RIM', mono: true, base: 60, nr: true, drum: true, color: '#ff7b2e',
+    pages: [
+      { id: 'SNARE', knobs: [k('FILTER', 'ip', P.A, hexF), k('BEND', 'ip', P.B, bend, { bip: true }), k('BALANCE', 'ip', P.C, bal), k('CLICK', 'ip', P.D),
+        k('RESO', 'ip', P.E), k('RIM', 'ip', P.F, off(pct)), k('DECAY', 'ip', P.DEC, v => sec(0.04 * Math.pow(40, v))), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
+      { id: 'FILTER', knobs: VF_KNOBS() },
+    ] },
+  { id: 'HEX·TM', name: 'HEX·TM', long: 'HEX ANALOG TOMS · NOISE · BEND', mono: true, base: 60, nr: true, drum: true, color: '#ffae5e',
+    pages: [
+      { id: 'TOMS', knobs: [k('FILTER', 'ip', P.A, hexF), k('BEND', 'ip', P.B, bend, { bip: true }), k('BALANCE', 'ip', P.C, bal), k('CLICK', 'ip', P.D),
+        k('SWEEP', 'ip', P.E, off(pct)), k('SIZE', 'ip', P.F, list(['HI', 'MID', 'LOW']), st(3)), k('DECAY', 'ip', P.DEC, v => sec(0.06 * Math.pow(50, v))), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
+      { id: 'FILTER', knobs: VF_KNOBS() },
+    ] },
+  // JUNO: KOLLEKTIV's own homage to the six-voice polysynth of 1984 (core/kv_engine.cpp)
+  { id: 'JUNO', name: 'JUNO', long: 'SIX VOICES · DCO · CHORUS', base: 48, color: '#ff5a3c',
+    pages: [
+      { id: 'DCO', knobs: [k('RANGE', 'kp', 0, list(["16'", "8'", "4'"]), st(3)), k('SAW', 'kp', 1, list(['OFF', 'ON']), st(2)), k('PULSE', 'kp', 2, list(['OFF', 'ON']), st(2)),
+        k('PWM', 'kp', 3, v => Math.round((0.5 - 0.45 * v) * 100) + '%'), k('PWM SRC', 'kp', 4, list(['MAN', 'LFO']), st(2)), k('SUB', 'kp', 5, off(pct)), k('NOISE', 'kp', 6, off(pct)),
+        k('LFO › DCO', 'kp', 7, off(pct))] },
+      { id: 'VCF', knobs: [k('CUTOFF', 'kp', 8, v => hz(8 * Math.pow(2, v * 11.25))), k('RESO', 'kp', 9), k('ENV', 'kp', 10, v => { const x = Math.round((v - 0.5) * 200); return x === 0 ? '0' : (x > 0 ? '+' : '−') + Math.abs(x) + '%'; }, { bip: true }),
+        k('LFO › VCF', 'kp', 11, off(pct)), k('KYBD', 'kp', 12, off(pct)), k('HPF', 'kp', 13, list(['BOOST', 'FLAT', 'CUT 1', 'CUT 2']), st(4)),
+        k('VCA', 'kp', 14, list(['ENV', 'GATE']), st(2)), k('CHORUS', 'kp', 15, list(['OFF', 'I', 'II', 'I+II']), st(4))] },
+      { id: 'ENV', knobs: [k('ATTACK', 'kp', 16, v => sec(0.0015 * Math.pow(2000, v))), k('DECAY', 'kp', 17, v => sec(0.003 * Math.pow(4000, v))), k('SUSTAIN', 'kp', 18),
+        k('RELEASE', 'kp', 19, v => sec(0.003 * Math.pow(4000, v))), k('LFO RATE', 'kp', 20, v => (0.1 * Math.pow(300, v)).toFixed(v < 0.4 ? 2 : 1) + 'Hz'),
+        k('LFO DELAY', 'kp', 21, off(v => sec(3 * v * v))), k('DRIFT', 'kp', 22, off(pct)), k('CHORUS', 'kp', 15, list(['OFF', 'I', 'II', 'I+II']), st(4))] },
+    ] },
 ];
 export const machineOf = id => MACHINES.find(m => m.id === id) || MACHINES[0];
 export const MACHINE_INDEX = Object.fromEntries(MACHINES.map((m, i) => [m.id, i]));
@@ -173,6 +223,18 @@ export const MASTER_PAGES = [
     g('MOVE', G.RMOD), g('PRE', G.RPRE, v => Math.round(Math.pow(0.65 * v, 2) * 500) + 'ms'), g('SHIMMER', G.RSHIM, list(['OFF', 'OCT↑', '5TH↑', 'OCT↓', 'DETUNE']), st(5))] },
 ];
 
+// (0.2.0) ALGO, the track's rules (algo.js): three pages of eight
+const a = (label, key, more = {}) => ({ label, src: 'al', key, ...more });
+export const ALGO_PAGES = [
+  { id: 'RHYTHM', knobs: [a('STEPS', 'steps', st(32)), a('PULSES', 'pulses', st(33)), a('ROTATE', 'rot', st(32)), a('DIVISION', 'div', st(9)),
+    a('REPEATS', 'rep', st(9)), a('TIME', 'time', st(9)), a('PACE', 'pace', { bip: true }), a('OFFSET', 'off', { ...st(15), bip: true })] },
+  { id: 'MELODY', knobs: [a('PITCH', 'pitch', { ...st(29), bip: true }), a('RANGE', 'range', st(4)), a('PHRASE', 'phrase', st(PHRASES.length)), a('VOICING', 'voicing', st(4)),
+    a('STYLE', 'style', st(STYLES.length)), a('HARMONY', 'harm', st(HARMS.length)), a('SUSTAIN', 'sus'), a('VELOCITY', 'vel')] },
+  { id: 'FEEL', knobs: [a('PROB', 'prob'), a('ACCENT', 'acc'), a('GROOVE', 'groove', st(GROOVES.length)), a('DELAY', 'delay', { bip: true }),
+    a('HUMAN', 'human'), a('RANDOM', 'rnd'), a('CYCLES', 'cyc', st(8)), a('SEED', 'seed', st(64))] },
+];
+export const algoFmt = (key, v, al) => (AFMT[key] ? AFMT[key](v, al) : Math.round(v * 100) + '%');
+
 // a fresh track of a machine: its settings as the machine's first sound has them
 export function machineDefaults(id) {
   const m = machineOf(id);
@@ -180,6 +242,7 @@ export function machineDefaults(id) {
   if (id === 'TAURUS') return { ip: {}, kp: [0.5 / 9, 0.35, 0.5, 0.3, 0.25, 0.78, 0.55, 0] };
   if (id === 'MUTANT') return { ip: {}, kp: [0.28, 0.45, 0.2, 0.15, 0.25, 0.35, 0.45, 0.25, 0.0, 0.3] };
   if (id === 'REPLIK8') return { ip: {}, kp: [0, 0.5, 0, 0, 0, 0, 0.98, 0, 0, 1, 0.1, 0.5, 0.3, 0, 0, 0] };
+  if (id === 'JUNO') return { ip: {}, kp: OWN_PRESETS.JUNO[0].kp.slice() };
   return { ip: {}, kp: [] };
 }
 
@@ -204,6 +267,21 @@ export const OWN_PRESETS = {
     { name: 'SCREAMER', kp: [0.4, 0.8, 0.85, 0.5, 0.6, 0.4, 0.98, 0.6, 0.1, 0.8] },
     { name: 'MUTATING PLUCK', kp: [0.55, 0.5, 0.25, 0.2, 0.3, 0.6, 0.35, 0.85, 0, 0.3] },
     { name: 'DX PAD', kp: [0.16, 0.25, 0.05, 0, 0.5, 0, 0.98, 0.15, 0.45, 0.7] },
+  ],
+  // JUNO: RANGE SAW PULSE PWM SRC SUB NOISE VIB · CUT RES ENV LFO KYBD HPF VCA CHORUS · A D S R RATE DELAY DRIFT
+  JUNO: [
+    { name: 'STRING MACHINE', kp: [0.5, 1, 0, 0, 0, 0, 0, 0.12, 0.64, 0.08, 0.56, 0, 0.5, 0.375, 0, 0.625, 0.55, 0.6, 0.8, 0.62, 0.32, 0.45, 0.5] },
+    { name: 'PWM PAD', kp: [0.5, 0, 1, 0.65, 1, 0.25, 0, 0, 0.58, 0.15, 0.56, 0, 0.45, 0.375, 0, 0.375, 0.5, 0.62, 0.85, 0.66, 0.36, 0, 0.5] },
+    { name: 'BRASS SECTION', kp: [0.5, 1, 0, 0, 0, 0.2, 0, 0, 0.47, 0.22, 0.74, 0, 0.6, 0.375, 0, 0.375, 0.33, 0.5, 0.62, 0.4, 0.3, 0.5, 0.45] },
+    { name: 'SQUARE BASS', kp: [0.15, 0, 1, 0, 0, 0.7, 0, 0, 0.4, 0.3, 0.7, 0, 0.5, 0.125, 0, 0.125, 0, 0.4, 0.25, 0.28, 0.3, 0, 0.3] },
+    { name: 'SUB BASS', kp: [0.15, 1, 0, 0, 0, 1, 0, 0, 0.44, 0.1, 0.62, 0, 0.5, 0.125, 0, 0.125, 0, 0.46, 0.5, 0.3, 0.3, 0, 0.2] },
+    { name: 'ARP PLUCK', kp: [0.5, 1, 0, 0, 0, 0, 0, 0, 0.5, 0.38, 0.76, 0, 0.55, 0.375, 0, 0.625, 0, 0.42, 0, 0.36, 0.3, 0, 0.4] },
+    { name: 'CHORUS KEYS', kp: [0.5, 1, 1, 0.3, 0, 0, 0, 0, 0.56, 0.06, 0.66, 0, 0.5, 0.375, 0, 0.625, 0, 0.62, 0.25, 0.5, 0.3, 0, 0.5] },
+    { name: 'ORGAN I+II', kp: [0.5, 0, 1, 0, 0, 0.5, 0, 0, 0.78, 0, 0.5, 0, 0.3, 0.375, 1, 0.875, 0, 0.5, 1, 0.2, 0.3, 0, 0.3] },
+    { name: 'WHISTLE', kp: [0.5, 0, 0, 0, 0, 0, 0, 0.2, 0.56, 0.97, 0.5, 0, 1, 0.375, 0, 0.375, 0.4, 0.5, 1, 0.5, 0.42, 0.6, 0.3] },
+    { name: 'DELAYED LEAD', kp: [0.85, 1, 1, 0.4, 0, 0, 0, 0.3, 0.66, 0.25, 0.6, 0, 0.6, 0.375, 0, 0.375, 0.12, 0.5, 0.7, 0.42, 0.38, 0.55, 0.4] },
+    { name: 'SPACE NOISE', kp: [0.5, 0, 0, 0, 0, 0, 1, 0, 0.6, 0.6, 0.5, 0.6, 0.5, 0.375, 0, 0.625, 0.6, 0.6, 1, 0.7, 0.25, 0, 0.5] },
+    { name: 'HOOVER-ISH', kp: [0.5, 1, 1, 0.8, 1, 0.6, 0, 0.35, 0.62, 0.12, 0.6, 0.15, 0.5, 0.625, 0, 0.875, 0.25, 0.55, 0.75, 0.55, 0.55, 0, 0.6] },
   ],
 };
 

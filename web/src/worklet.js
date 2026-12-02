@@ -1,6 +1,9 @@
 // KOLLEKTIV — the audio worklet: the engine (kollektiv.wasm) and the sequencer, sample-accurate to the engine's chunks.
-// The page sends the project's patterns and settings; this side plays them and reports where it is.
-const CH = 32;
+// The page sends the project's patterns and settings; this side plays them and reports where it is. A track plays its
+// steps, or (0.2.0) its ALGO: the notes algo.js makes of its rules, queued a step ahead at their own times (repeats,
+// grooves, delays fall between the 16ths). Bundled by tools/build_web.sh into web/worklet.js.
+import { plan, stepEvents } from './algo.js';
+const CH = 32, TRI = 16;
 
 class Kollektiv extends AudioWorkletProcessor {
   constructor(options) {
@@ -32,6 +35,11 @@ class Kollektiv extends AudioWorkletProcessor {
     this.reportEvery = Math.round(sampleRate / 30); this.reportIn = 0;
     this.sel = 0;
     this.held = new Map();     // live keys held: id -> { t, midi, deg, at (step), atPos }
+    // ALGO: each track's plan (null: it plays its steps), its next step (k) and where that falls (in 16ths), the notes
+    // waiting for their time: { at (samples since play), t, midi, vel, hold }
+    this.plans = new Array(8).fill(null);
+    this.ak = new Array(8).fill(0); this.aT = new Array(8).fill(0); this.aDiv = new Array(8).fill(0);
+    this.queue = [];
     // p-locks: each track's settings as the page set them (base), the locks its last note applied (active), and, for a
     // step heard on its own (the step's sheet), when its locks let go
     this.base = Array.from({ length: 8 }, () => new Map());
@@ -50,8 +58,9 @@ class Kollektiv extends AudioWorkletProcessor {
         this.bpm = d.bpm; this.swing = d.swing; this.root = d.root; this.iv = d.iv;
         x.kv_set_scale(d.mask); x.kv_set_g(0, d.bpm);
         if (d.tracks) this.tracks = d.tracks;
+        for (let t = 0; t < 8; t++) this.replan(t);
         break;
-      case 'track': this.tracks[d.t] = d.track; break;
+      case 'track': this.tracks[d.t] = d.track; this.replan(d.t); break;
       case 'machine': x.kv_set_machine(d.t, d.m); break;
       case 'p':
         if (d.src === 'g') { x.kv_set_g(d.key, d.v); break; }
@@ -75,8 +84,8 @@ class Kollektiv extends AudioWorkletProcessor {
         break;
       }
       case 'play':
-        if (d.on && !this.playing) { this.pos = 0; this.step = 0; this.nextAt = 0; this.skip = {}; }
-        if (!d.on && this.playing) { x.kv_all_off(); for (let t = 0; t < 8; t++) this.locks(t, null); }
+        if (d.on && !this.playing) { this.pos = 0; this.step = 0; this.nextAt = 0; this.skip = {}; this.queue = []; this.ak.fill(0); this.aT.fill(0); this.aDiv.fill(0); }
+        if (!d.on && this.playing) { x.kv_all_off(); for (let t = 0; t < 8; t++) this.locks(t, null); this.queue = []; }
         this.playing = !!d.on;
         x.kv_transport(this.playing ? 1 : 0);
         break;
@@ -132,6 +141,43 @@ class Kollektiv extends AudioWorkletProcessor {
   }
 
   stepLen() { return sampleRate * 60 / Math.max(20, this.bpm) / 4; }
+  // a track's ALGO plan, made again when the track or the scale changes; a track that leaves ALGO drops what it queued
+  replan(t) {
+    const tr = this.tracks[t];
+    const was = this.plans[t];
+    this.plans[t] = tr && tr.algo ? plan(tr.algo, this.iv.length, !!tr.kit) : null;
+    if (was && !this.plans[t]) this.queue = this.queue.filter(e => e.t !== t);
+    if (!was && this.plans[t]) { this.aDiv[t] = 0; this.locks(t, null); }
+  }
+  midiOf(tr, deg) {
+    if (tr.kit) return 36 + (((deg % 16) + 16) % 16);
+    const n = this.iv.length, o = Math.floor(deg / n), i = deg - o * n;
+    return tr.base + 12 * tr.oct + (tr.nr ? 0 : this.root) + this.iv[i] + 12 * o;
+  }
+  // the ALGO tracks' notes up to a step ahead of `upTo` (samples since play), into the queue
+  schedule(upTo) {
+    const sl = this.stepLen(), now16 = this.pos / sl, horizon = upTo / sl + 1;
+    let added = false;
+    for (let t = 0; t < 8; t++) {
+      const pl = this.plans[t], tr = this.tracks[t];
+      if (!pl || !tr) continue;
+      const div = pl.d.div;
+      // (a new DIVISION, or ALGO just switched on: back on the grid its division makes from the start)
+      if (this.aDiv[t] !== div) { this.aDiv[t] = div; this.ak[t] = Math.ceil(now16 / div - 1e-9); this.aT[t] = this.ak[t] * div; }
+      let guard = 0;
+      while (this.aT[t] < horizon && guard++ < 256) {
+        const at16 = this.aT[t], k = this.ak[t];
+        const ri = Math.round(at16), sw = Math.abs(at16 - ri) < 1e-6 && (ri & 1) ? this.swing * 0.5 : 0;
+        for (const e of stepEvents(pl, k, at16)) {
+          const at = Math.max(this.pos, (at16 + sw + e.dt) * sl);
+          this.queue.push({ at, t, midi: this.midiOf(tr, e.deg), vel: e.vel, hold: Math.max(0.01, e.len * sl / sampleRate - 0.004) });
+          added = true;
+        }
+        this.ak[t] = k + 1; this.aT[t] = (k + 1) * div;
+      }
+    }
+    if (added && this.queue.length > 1) this.queue.sort((a, b) => a.at - b.at);
+  }
   // the step a key pressed now lands on (the nearest, on the track's own length)
   recStep(t) {
     const tr = this.tracks[t]; if (!tr) return 0;
@@ -144,7 +190,7 @@ class Kollektiv extends AudioWorkletProcessor {
     const x = this.x, L = this.stepLen();
     for (let t = 0; t < this.tracks.length; t++) {
       const tr = this.tracks[t];
-      if (!tr || !tr.steps || tr.mute) continue;
+      if (!tr || !tr.steps || tr.mute || tr.algo) continue;
       const ts = s % tr.len;
       const notes = tr.steps[ts];
       if (!notes || !notes.length) continue;
@@ -152,12 +198,7 @@ class Kollektiv extends AudioWorkletProcessor {
       for (const [deg, vel, len] of notes) {
         const key = t + ':' + ts + ':' + deg;
         if (this.skip[key]) { delete this.skip[key]; continue; }
-        let midi;
-        if (tr.kit) midi = 36 + deg;
-        else {
-          const n = this.iv.length, o = Math.floor(deg / n), i = deg - o * n;
-          midi = tr.base + 12 * tr.oct + this.root + this.iv[i] + 12 * o;
-        }
+        const midi = this.midiOf(tr, deg);
         // the gate: len steps (0: until the next note, for the machines that hold on: HALO, CHOIR)
         const hold = len > 0 ? Math.max(0.01, len * L / sampleRate - 0.004) : (tr.tie ? 0 : L / sampleRate);
         x.kv_note_on(t, midi, vel, hold, 0);
@@ -182,6 +223,12 @@ class Kollektiv extends AudioWorkletProcessor {
           this.nextAt = base + (this.step % 2 === 1 ? this.swing * sl * 0.5 : 0);
           if (this.step > 1e9) this.step = 0;
         }
+        // the ALGO tracks' notes that fall in this chunk
+        this.schedule(this.pos + m);
+        while (this.queue.length && this.queue[0].at < this.pos + m) {
+          const e = this.queue.shift(), tr = this.tracks[e.t];
+          if (tr && !tr.mute && tr.algo) x.kv_note_on(e.t, e.midi, e.vel, e.hold, 0);
+        }
         this.pos += m;
       }
       x.kv_process(m);
@@ -194,11 +241,11 @@ class Kollektiv extends AudioWorkletProcessor {
     this.reportIn -= n;
     if (this.reportIn <= 0) {
       this.reportIn = this.reportEvery;
-      const tr = new Float32Array(8 * 9);
+      const tr = new Float32Array(8 * TRI);
       const mem = x.memory.buffer;
       for (let t = 0; t < 8; t++) {
-        const info = new Float32Array(mem, x.kv_track_info(t), 9);
-        tr.set(info, t * 9);
+        const info = new Float32Array(mem, x.kv_track_info(t), TRI);
+        tr.set(info, t * TRI);
       }
       const ip = new Float32Array(mem, x.kv_imp_info(this.sel), 340).slice();
       const mi = new Float32Array(mem, x.kv_master_info(), 4).slice();

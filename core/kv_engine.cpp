@@ -8,6 +8,10 @@
 //   MUTANT  KOLLEKTIV's own: three operators in a loop that can turn chaotic, a sine folder, mutations at each note
 //   REPLIK8 REPLIK8's sample voice: its band-limited read and its ALIASING (Polyphase), its analog filter models
 //           (VAFilter, oversampled), its envelopes; a melodic sample or a kit of sixteen
+//   SY·RAW  IMPAKT's raw VA (saw / pulse, detune, sync, swarm, sub), through IMPAKT's voice filter and its envelope
+//   HEX·BD / HEX·SD / HEX·TM  IMPAKT's hexagonal-pad analog kit (sk_kit.cpp, unchanged), tuned into the scale
+//   JUNO    KOLLEKTIV's own homage to a 1984 six-voice polysynth: DCO, sub, noise, HPF, a 4-pole OTA low-pass, ADSR,
+//           its LFO, and the BBD chorus (I, II, I+II)
 // then a strip per track (an MS-20 filter, a drive, the ducking, level, pan, two sends), a tempo delay, IMPAKT's VERB
 // (its FX machine's network) on a send, IMPAKT's master (sk_master: a Distressor-style compressor, seven drives, the clipper) and REPLIK8's
 // look-ahead limiter last. Every note is pulled into the project's scale (IMPAKT's quantiser), or into the chord a
@@ -34,8 +38,10 @@
 namespace kv {
 
 using sk::u32;
-enum { NT = 8, CH = 32, KP = 32, MAXQ = 128 };
-enum Machine { KM_EPROM = 0, KM_HALO, KM_CHOIR, KM_TAURUS, KM_MUTANT, KM_REPLIK, KM_COUNT };
+enum { NT = 8, CH = 32, KP = 32, MAXQ = 128, NUM_FTYPES_K = 4 };
+enum Machine { KM_EPROM = 0, KM_HALO, KM_CHOIR, KM_TAURUS, KM_MUTANT, KM_REPLIK,
+               KM_SYRAW, KM_HEXBD, KM_HEXSD, KM_HEXTM, KM_JUNO,          // (0.2.0)
+               KM_COUNT };
 // the strip
 enum Strip { S_CUT = 0, S_RES, S_FTYP, S_DRV, S_VOL, S_PAN, S_DLY, S_REV, S_DUCK, S_MUTE, S_QUANT, S_COUNT };
 // the project's settings
@@ -375,6 +381,216 @@ void rkRender (Replik& r, const float* k, float* out, int n)
     r.lvl = pk;
 }
 
+// ============================================================================ JUNO (0.2.0)
+// KOLLEKTIV's own homage to the six-voice polysynth of 1984, written here from its block diagram: per voice one DCO
+// (its saw and its pulse, switched in or out; the pulse's width by hand or swept by the LFO), the square an octave
+// below and white noise; a four-pole OTA low-pass (the IR3109's ladder: zero-delay feedback, the input clipped like an
+// OTA's, self-oscillation at the top of RES) moved by the ADSR (its polarity: ENV below 12 o'clock inverts it), the LFO
+// and the keyboard; the VCA on the ADSR or on the gate. After the six voices, the track's: the four-position high-pass
+// (a bass boost, flat, two cuts) and the BBD chorus (I: 0.51 Hz, II: 0.86 Hz, I+II: a fast shallow 9.75 Hz), its two
+// taps swept in opposite directions to the two sides. The voices run at twice the rate (IMPAKT's half-band to come back).
+enum { JU_RANGE = 0, JU_SAW, JU_PULSE, JU_PW, JU_PWM, JU_SUB, JU_NOISE, JU_VIB,
+       JU_CUT, JU_RES, JU_ENV, JU_FLFO, JU_KYBD, JU_HPF, JU_VCA, JU_CHORUS,
+       JU_ATK, JU_DEC, JU_SUS, JU_REL, JU_LRATE, JU_LDEL, JU_DRIFT, JU_K };
+enum { JU_VOICES = 6, JU_CHO = 1024, JU_CHO_MASK = JU_CHO - 1 };
+struct JuVoice
+{
+    int active, key, held, stage;          // stage: 0 attack, 1 decay, 2 sustain, 3 release
+    float note, vel, holdLeft, age;
+    float env, gv;                          // the ADSR, the gate's own (VCA on GATE)
+    float ph, sp;                           // the DCO's phase, the sub's (half the rate)
+    float z[4];                             // the ladder's states
+    float g, G, B, G2, G4;                  // its coefficients (retuned every other sample)
+    float drC, drP;                         // this voice's own offsets (the voice chips differ): cutoff, pitch
+    sk::HalfbandDown<16> os;
+};
+struct Juno
+{
+    JuVoice v[JU_VOICES];
+    int rr = 0;
+    float lfoPh = 0.0f, lfoDel = 1.0f, lfo = 0.0f;
+    float cho[2][JU_CHO]; int cw = 0; float choPh = 0.0f, choLp[2] = { 0.0f, 0.0f }, choTri = 0.0f;
+    float hp1 = 0.0f, hp2 = 0.0f, ls = 0.0f;
+    Rand rng;
+    float lvl = 0.0f, cutShown = 0.0f;
+};
+
+inline float juTime (float v, float lo, float ratio) { return lo * std::pow (ratio, v); }
+
+void juStart (Juno& J, const float* k, int note, int key, float vel, float hold)
+{
+    // the voice that holds this key already, a free one (in turn: the chips' differences go round), the oldest
+    int pick = -1;
+    bool anyOn = false;
+    for (int i = 0; i < JU_VOICES; ++i) if (J.v[i].active && J.v[i].stage < 3) anyOn = true;
+    for (int i = 0; i < JU_VOICES; ++i) if (J.v[i].active && J.v[i].key == key) { pick = i; break; }
+    if (pick < 0) for (int q = 0; q < JU_VOICES; ++q) { const int i = (J.rr + q) % JU_VOICES; if (! J.v[i].active) { pick = i; J.rr = (i + 1) % JU_VOICES; break; } }
+    if (pick < 0)
+    {
+        // the oldest released voice, else the oldest
+        float oldest = -1.0f;
+        for (int i = 0; i < JU_VOICES; ++i) if (J.v[i].stage == 3 && J.v[i].age > oldest) { oldest = J.v[i].age; pick = i; }
+        if (pick < 0) for (int i = 0; i < JU_VOICES; ++i) if (J.v[i].age > oldest) { oldest = J.v[i].age; pick = i; }
+    }
+    JuVoice& v = J.v[pick];
+    if (! v.active)
+    {
+        v.env = 0.0f; v.gv = 0.0f; v.ph = J.rng.uni(); v.sp = v.ph * 0.5f;
+        for (float& z : v.z) z = 0.0f;
+        v.os.reset (sk::HB2);
+    }
+    // (the LFO's delay starts over when a note comes after all were let go)
+    if (! anyOn) J.lfoDel = 0.0f;
+    v.active = 1; v.key = key; v.note = (float) note; v.vel = vel; v.age = 0.0f; v.stage = 0;
+    v.held = hold > 1000.0f; v.holdLeft = hold * SR;
+    (void) k;
+}
+
+void juRelease (Juno& J, int key)
+{
+    for (auto& v : J.v) if (v.active && v.key == key && v.stage < 3) { v.held = 0; v.holdLeft = 0.0f; }
+}
+
+void juRender (Juno& J, const float* k, float* mid, float* side, int n)
+{
+    for (int i = 0; i < n; ++i) { mid[i] = 0.0f; side[i] = 0.0f; }
+    const float sr2 = 2.0f * SR, isr2 = 1.0f / sr2;
+    // the LFO: a triangle, 0.1 .. 30 Hz; its delay fades it in (0 .. 3 s)
+    const float lRate = juTime (k[JU_LRATE], 0.1f, 300.0f);
+    const float lDel = 3.0f * k[JU_LDEL] * k[JU_LDEL];
+    const float range = k[JU_RANGE] < 1.0f / 3.0f ? -12.0f : k[JU_RANGE] < 2.0f / 3.0f ? 0.0f : 12.0f;
+    const bool sawOn = k[JU_SAW] >= 0.5f, pulseOn = k[JU_PULSE] >= 0.5f;
+    const bool pwmLfo = k[JU_PWM] >= 0.5f;
+    const float sub = k[JU_SUB], noise = k[JU_NOISE];
+    const float vib = k[JU_VIB] * k[JU_VIB] * 2.5f;
+    const float envAmt = (k[JU_ENV] - 0.5f) * 2.0f * 8.0f;                 // octaves, signed (the polarity switch)
+    const float fLfo = k[JU_FLFO] * k[JU_FLFO] * 4.0f, kybd = k[JU_KYBD];
+    const float kRes = k[JU_RES] * 4.6f, comp = 1.0f + 0.3f * std::fmin (kRes, 4.0f);
+    const float cut0 = k[JU_CUT] * 11.25f;                                   // octaves over 8 Hz (8 Hz .. 19 kHz)
+    const bool vcaGate = k[JU_VCA] >= 0.5f;
+    const float atk = 1.0f / (juTime (k[JU_ATK], 0.0015f, 2000.0f) * SR);
+    const float decC = std::exp (-4.0f / (juTime (k[JU_DEC], 0.003f, 4000.0f) * SR));
+    const float relC = std::exp (-4.0f / (juTime (k[JU_REL], 0.003f, 4000.0f) * SR));
+    const float sus = k[JU_SUS];
+    const float gC = 1.0f - std::exp (-1.0f / (0.002f * SR));
+    const float drift = k[JU_DRIFT];
+    float cutSum = 0.0f; int nAct = 0;
+    float lfoBuf[CH];
+    for (int i = 0; i < n; ++i)
+    {
+        J.lfoPh += lRate / SR; if (J.lfoPh >= 1.0f) J.lfoPh -= 1.0f;
+        const float tri = 1.0f - 4.0f * std::fabs (J.lfoPh - 0.5f);
+        if (J.lfoDel < 1.0f) J.lfoDel = lDel > 0.001f ? std::fmin (1.0f, J.lfoDel + 1.0f / (lDel * SR)) : 1.0f;
+        lfoBuf[i] = tri * J.lfoDel;
+    }
+    J.lfo = lfoBuf[n - 1];
+    for (auto& v : J.v)
+    {
+        if (! v.active) continue;
+        ++nAct;
+        const float pBase = v.note + range + drift * v.drP * 0.12f;
+        for (int i = 0; i < n; ++i)
+        {
+            // the gate: a held key, or the step's length
+            if (v.stage < 3 && ! v.held) { v.holdLeft -= 1.0f; if (v.holdLeft <= 0.0f) v.stage = 3; }
+            // the ADSR
+            if (v.stage == 0) { v.env += atk; if (v.env >= 1.0f) { v.env = 1.0f; v.stage = 1; } }
+            else if (v.stage == 1 || v.stage == 2) { v.env = sus + (v.env - sus) * decC; }
+            else v.env *= relC;
+            v.gv += ((v.stage < 3 ? 1.0f : 0.0f) - v.gv) * gC;
+            const float lf = lfoBuf[i];
+            const float f = mtof (pBase + vib * lf);
+            const float dt = std::fmin (f * isr2, 0.45f);
+            const float pw = 0.5f - 0.45f * k[JU_PW] * (pwmLfo ? 0.5f + 0.5f * lf : 1.0f);
+            const float oct = cut0 + envAmt * v.env + fLfo * lf + kybd * (v.note - 60.0f) * (1.0f / 12.0f) + drift * v.drC * 0.3f;
+            const float fc = std::fmin (8.0f * std::exp2 (oct), 0.42f * sr2);
+            cutSum += oct;
+            const float gg = sk::tanpi (fc * isr2);
+            v.G = gg / (1.0f + gg); v.B = 1.0f / (1.0f + gg); v.G2 = v.G * v.G; v.G4 = v.G2 * v.G2;
+            float xs[2];
+            for (int s = 0; s < 2; ++s)
+            {
+                v.ph += dt; if (v.ph >= 1.0f) v.ph -= 1.0f;
+                v.sp += dt * 0.5f; if (v.sp >= 1.0f) v.sp -= 1.0f;
+                float x = 0.0f;
+                if (sawOn) x += 2.0f * v.ph - 1.0f - sk::polyblep (v.ph, dt);
+                if (pulseOn)
+                {
+                    float t2 = v.ph - pw; if (t2 < 0.0f) t2 += 1.0f;
+                    x += (v.ph < pw ? 1.0f : -1.0f) + sk::polyblep (v.ph, dt) - sk::polyblep (t2, dt);
+                }
+                if (sub > 0.001f)
+                {
+                    float t2 = v.sp - 0.5f; if (t2 < 0.0f) t2 += 1.0f;
+                    x += sub * ((v.sp < 0.5f ? 1.0f : -1.0f) + sk::polyblep (v.sp, dt * 0.5f) - sk::polyblep (t2, dt * 0.5f));
+                }
+                // (the noise floor of the circuit: what a self-oscillating filter starts from, with no oscillator on)
+                x += (noise > 0.001f ? noise : 0.0004f) * J.rng.bi();
+                x *= 0.5f;
+                // the ladder
+                const float S = v.G2 * v.G * v.B * v.z[0] + v.G2 * v.B * v.z[1] + v.G * v.B * v.z[2] + v.B * v.z[3];
+                const float y4 = (v.G4 * x + S) / (1.0f + kRes * v.G4);
+                float u = sk::softclip (x - kRes * y4);
+                for (int q = 0; q < 4; ++q) { const float vv = (u - v.z[q]) * v.G; const float y = vv + v.z[q]; v.z[q] = y + vv; u = y; }
+                xs[s] = u * comp;
+            }
+            const float y = v.os.process (xs[0], xs[1]);
+            const float amp = (vcaGate ? v.gv : v.env) * (0.55f + 0.45f * v.vel);
+            mid[i] += y * amp * 0.6f;
+        }
+        v.age += (float) n;
+        for (float& z : v.z) if (! (z == z) || std::fabs (z) > 1e4f) z = 0.0f;
+        if (v.stage == 3 && v.env < 1e-4f && v.gv < 1e-4f) v.active = 0;
+    }
+    J.cutShown = nAct ? clampf (cutSum / (float) (nAct * n) / 11.25f, 0.0f, 1.0f) : J.cutShown * 0.95f;
+    // the high-pass: 0 a bass boost, 1 flat, 2 and 3 two cuts
+    const int hp = (int) clampf (k[JU_HPF] * 4.0f, 0.0f, 3.0f);
+    if (hp == 0)
+    {
+        const float c = 1.0f - std::exp (-6.2831853f * 110.0f / SR);
+        for (int i = 0; i < n; ++i) { J.ls += c * (mid[i] - J.ls); mid[i] += 0.7f * J.ls; }
+    }
+    else if (hp >= 2)
+    {
+        const float c = 1.0f - std::exp (-6.2831853f * (hp == 2 ? 230.0f : 700.0f) / SR);
+        for (int i = 0; i < n; ++i)
+        {
+            J.hp1 += c * (mid[i] - J.hp1); const float a = mid[i] - J.hp1;
+            J.hp2 += c * (a - J.hp2); mid[i] = a - J.hp2;
+        }
+    }
+    // the chorus: two taps of one delay, their times swept by a triangle in opposite directions
+    const int cm = (int) clampf (k[JU_CHORUS] * 4.0f, 0.0f, 3.0f);
+    if (cm > 0)
+    {
+        const float rate = cm == 1 ? 0.513f : cm == 2 ? 0.863f : 9.75f;
+        const float ctr = 0.0035f * SR, dep = (cm == 3 ? 0.0002f : 0.00185f) * SR;
+        const float lpc = 1.0f - std::exp (-6.2831853f * 9000.0f / SR);
+        for (int i = 0; i < n; ++i)
+        {
+            J.choPh += rate / SR; if (J.choPh >= 1.0f) J.choPh -= 1.0f;
+            const float tri = 1.0f - 4.0f * std::fabs (J.choPh - 0.5f);
+            const float x = mid[i];
+            J.cho[0][J.cw] = x;
+            float w[2];
+            for (int c = 0; c < 2; ++c)
+            {
+                const float d = ctr + (c ? -dep : dep) * tri;
+                const int di = (int) d; const float fr = d - (float) di;
+                const float a = J.cho[0][(J.cw - di) & JU_CHO_MASK], b = J.cho[0][(J.cw - di - 1) & JU_CHO_MASK];
+                J.choLp[c] += lpc * (a + fr * (b - a) - J.choLp[c]);
+                w[c] = J.choLp[c];
+            }
+            J.cw = (J.cw + 1) & JU_CHO_MASK;
+            mid[i] = 0.8f * (x + 0.5f * (w[0] + w[1]));
+            side[i] = 0.8f * 0.5f * (w[0] - w[1]);
+            J.choTri = tri;
+        }
+    }
+    float pk = 0.0f; for (int i = 0; i < n; ++i) pk = std::fmax (pk, std::fabs (mid[i]));
+    J.lvl = pk;
+}
+
 // ============================================================================ the tracks
 struct KTrack
 {
@@ -383,6 +599,9 @@ struct KTrack
     float st[S_COUNT];
     // IMPAKT voices: their DC blocker, their choke fade
     float dcx[2], dcy[2], choke[2]; int choking[2], tail[2];
+    // (0.2.0) SY·RAW's and the HEX kit's voice filter (IMPAKT's track filter: the MS-20 model, its envelope)
+    sk::Ms20Filter vf[2]; float vfenv[2], vfLast[2]; int vfOn[2];
+    Juno ju;
     // TAURUS: its gate, held by a key, or for a time
     int tGate, tHeld, tNote; float tHoldLeft;
     Mutant mu;
@@ -402,8 +621,25 @@ float outL[4096], outR[4096];
 // the side buffers IMPAKT's track posts write (HALO's WIDE, CHOIR's SPACE)
 float hwSide[CH], cvSide[CH];
 
-inline int impMachine (int km) { return km == KM_EPROM ? sk::M_EPROM : km == KM_HALO ? sk::M_HALO : sk::M_CHOIR; }
-inline bool isImp (int km) { return km == KM_EPROM || km == KM_HALO || km == KM_CHOIR; }
+inline int impMachine (int km)
+{
+    switch (km)
+    {
+        case KM_EPROM: return sk::M_EPROM;
+        case KM_HALO:  return sk::M_HALO;
+        case KM_SYRAW: return sk::M_SY_RAW;
+        case KM_HEXBD: return sk::M_HEXBD;
+        case KM_HEXSD: return sk::M_HEXSD;
+        case KM_HEXTM: return sk::M_HEXTM;
+        default:       return sk::M_CHOIR;
+    }
+}
+inline bool isImp (int km) { return km == KM_EPROM || km == KM_HALO || km == KM_CHOIR || km == KM_SYRAW || km == KM_HEXBD || km == KM_HEXSD || km == KM_HEXTM; }
+inline bool isHex (int m) { return m == sk::M_HEXBD || m == sk::M_HEXSD || m == sk::M_HEXTM; }
+// the MIDI note an IMPAKT machine plays at its own pitch (TUNE at 12 o'clock): EPROM and SY·RAW at C2, HALO at C3,
+// CHOIR at C4; the HEX drums at "60": the page sends them their scale's degrees over 60, the root left out (a kick in
+// A minor is not tuned up a sixth), and the voice pulls itself into the scale from its own pitch
+inline float impBase (int m) { return (m == sk::M_EPROM || m == sk::M_SY_RAW) ? 36.0f : m == sk::M_HALO ? 48.0f : 60.0f; }
 
 // a fresh IMPAKT track's settings (IMPAKT sk_engine.cpp defaultTrack, the parts these machines and their screens read)
 void impDefaults (sk::Track& t, int m)
@@ -425,6 +661,7 @@ void impDefaults (sk::Track& t, int m)
     for (int q = P_S1; q <= P_S35; ++q) t.p[q] = 0.0f;
     for (int q = P_S36; q <= P_S70; ++q) t.p[q] = 0.0f;
     t.p[P_ECRV] = 1.0f;
+    t.p[P_FTYP] = 0.0f; t.p[P_FREQ] = 1.0f; t.p[P_RES] = 0.1f; t.p[P_FENV] = 0.5f; t.p[P_FDEC] = 0.3f;
     t.mute = 0;
 }
 
@@ -444,9 +681,47 @@ void setMachine (int t, int km)
     if (k.machine == KM_TAURUS) { taurus_gate (t, 0); taurus_silence (t); k.tGate = 0; }
     for (auto& v : k.mu.v) v.active = 0;
     for (auto& v : k.rk.v) v.active = 0;
+    for (auto& v : k.ju.v) v.active = 0;
     k.machine = km;
     if (isImp (km)) tk.p[sk::P_MACH] = sk::machineVal (impMachine (km));
     if (km == KM_TAURUS) { taurus_reset (t); float d[8]; taurus_defaults (d); for (int i = 0; i < 8; ++i) k.kp[i] = d[i]; }
+}
+
+// ---- SY·RAW's and the HEX kit's filter: IMPAKT's track filter (the MS-20 model) and its envelope (FENV, from the
+// note, FDEC), retuned every four samples along the chunk; wide open (LP at its top, HP at its bottom) out of the way
+void voiceFilter (KTrack& k, int j, const float* P, float* x, int n)
+{
+    using namespace sk;
+    int ft = idxOf (P[P_FTYP], NUM_FTYPES_K);
+    if (ft > 2) ft = 0;                                   // (IMPAKT's COMB: the low-pass here)
+    const float fenvAmt = (P[P_FENV] - 0.5f) * 2.0f;
+    const float fcoef = decayCoef (0.005f * powf_ (400.0f, P[P_FDEC]), SR);
+    const float fn1 = clampf (P[P_FREQ] + fenvAmt * k.vfenv[j], 0.0f, 1.0f);
+    const float fn0 = k.vfLast[j] < 0.0f ? fn1 : k.vfLast[j];
+    k.vfenv[j] *= powf_ (fcoef, (float) n);
+    k.vfLast[j] = fn1;
+    const float rs = P[P_RES];
+    const bool open = (ft == 0 && fn0 >= 0.999f && fn1 >= 0.999f) || (ft == 2 && fn0 <= 0.001f && fn1 <= 0.001f);
+    if (open) { k.vfOn[j] = 0; return; }
+    if (! k.vfOn[j]) { k.vf[j].reset(); k.vfOn[j] = 1; }
+    const int mode = ft == 0 ? MS_LP : ft == 1 ? MS_BP : MS_HP;
+    const float rs2 = rs * rs, rs8 = rs2 * rs2 * rs2 * rs2;
+    const float K = 2.0f - 1.0f / (0.5f + 24.0f * rs2) + 0.141f * rs8;
+    float bypass = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        if ((i & 3) == 0)
+        {
+            const float u = (float) (i + 4) / (float) n;
+            const float fn = fn0 + (fn1 - fn0) * (u > 1.0f ? 1.0f : u);
+            k.vf[j].set (20.0f * exp2f_ (fn * 9.9658f), K, SR);
+            if (ft == 0)      { const float o = clampf ((fn - 0.94f) * (1.0f / 0.06f), 0.0f, 1.0f); bypass = o * o * (3.0f - 2.0f * o); }
+            else if (ft == 2) { const float o = clampf (1.0f - fn * (1.0f / 0.05f), 0.0f, 1.0f); bypass = o * o * (3.0f - 2.0f * o); }
+            else bypass = 0.0f;
+        }
+        const float d = x[i], y = k.vf[j].tick (d, mode);
+        x[i] = y + (d - y) * bypass;
+    }
 }
 
 // ---- IMPAKT's machines: a note (IMPAKT's startVoice, without its locks, modulators and draws)
@@ -458,7 +733,7 @@ void impNoteOn (int t, int midi, float vel, float holdSec, int pad)
     const int m = impMachine (k.machine);
     tk.p[P_MACH] = machineVal (m);
     const float* P = tk.p;
-    const float base = m == M_EPROM ? 36.0f : m == M_HALO ? 48.0f : 60.0f;   // (C2, C3, C4 at TUNE 0: their own registers)
+    const float base = impBase (m);
     const float note = (float) midi - base;
     Voice& old = tk.voice[tk.cur];
     const bool reuse = (m == M_HALO || m == M_CHOIR) && old.active && old.machine == m && ! k.choking[tk.cur];
@@ -471,7 +746,7 @@ void impNoteOn (int t, int midi, float vel, float holdSec, int pad)
     const int vi = tk.cur;
     v.ti = t;
     // the hold (IMPAKT's holdSetup): DEC at its top holds EPROM while its gate is open; a key held holds them all
-    const bool hold = m == M_EPROM && P[P_DEC] >= DEC_HOLD;
+    const bool hold = (m == M_EPROM || m == M_SY_RAW) && P[P_DEC] >= DEC_HOLD;
     const bool padHeld = pad && (hold || m == M_HALO || m == M_CHOIR);
     v.hrel = hold ? decayCoef (HOLD_REL, SR) : 0.0f;
     if (padHeld) holdSec = HOLD_OPEN;
@@ -485,13 +760,19 @@ void impNoteOn (int t, int midi, float vel, float holdSec, int pad)
         v.active = 1; v.machine = m; v.vel = vel; v.note = note; v.holdSec = holdSec; v.ns = 0; v.level = 1.0f;
         v.aenv = 0.0f; v.astage = 0; v.aHoldLeft = holdSec * SR; v.ecrv = P[P_ECRV];
         v.hs.fresh = 1; v.cs.fresh = 1;
+        for (int i = 0; i < 8; ++i) v.ph[i] = 0.0f;
+        v.penv = v.menv = v.cenv = v.ienv = 1.0f; v.acI1 = v.acI2 = 0.0f;
         k.dcx[vi] = k.dcy[vi] = 0.0f; k.choke[vi] = 1.0f; k.choking[vi] = 0; k.tail[vi] = 0;
+        k.vf[vi].reset(); k.vfOn[vi] = 0; k.vfLast[vi] = -1.0f;
     }
+    k.vfenv[vi] = 1.0f;
     switch (m)
     {
         case M_EPROM: E.epromTrigger (v, P); v.aHoldLeft = holdSec * SR; break;
         case M_HALO:  E.haloTrigger (v, P); break;
         case M_CHOIR: E.choirTrigger (v, P); break;
+        case M_SY_RAW: for (int q = 3; q < 7; ++q) v.ph[q] = v.rng.uni(); break;        // (IMPAKT's trigger)
+        case M_HEXBD: case M_HEXSD: case M_HEXTM: E.hexTrigger (v, P); v.aHoldLeft = 0.0f; break;   // (one-shots)
         default: break;
     }
     k.hits++;
@@ -503,8 +784,7 @@ void impNoteOff (int t, int midi)
     KTrack& k = T[t];
     Track& tk = E.tr[t];
     const int m = impMachine (k.machine);
-    const float base = m == M_EPROM ? 36.0f : m == M_HALO ? 48.0f : 60.0f;
-    const float note = (float) midi - base;
+    const float note = (float) midi - impBase (m);
     for (int j = 0; j < 2; ++j)
     {
         Voice& v = tk.voice[j];
@@ -532,7 +812,7 @@ void impRender (int t, int n)
         if (! v.active) continue;
         const float tuneRaw = (P[P_TUNE] - 0.5f) * 48.0f + v.note;
         const u32 qm = v.quant ? (v.machine == M_HALO ? E.harmMask (t) : E.quantMask()) : 0u;
-        const float baseHz = v.machine == M_EPROM ? 65.41f : v.machine == M_CHOIR ? 261.63f : 130.8128f;
+        const float baseHz = (v.machine == M_EPROM || v.machine == M_SY_RAW) ? 65.41f : v.machine == M_CHOIR ? 261.63f : 130.8128f;
         const float tuneSt = qm ? qPitch (tuneRaw, baseHz, qm) : tuneRaw;
         v.ecrv = P[P_ECRV];
         switch (v.machine)
@@ -540,8 +820,11 @@ void impRender (int t, int n)
             case M_EPROM: E.epromRender (v, P, tuneSt, n, buf); break;
             case M_HALO:  E.haloRender (v, P, tuneRaw, qm, n, buf); break;
             case M_CHOIR: E.choirRender (v, P, tuneRaw, tuneSt, qm, n, buf); break;
+            case M_SY_RAW: E.syrawRender (v, P, tuneSt, n, buf); break;
+            case M_HEXBD: case M_HEXSD: case M_HEXTM: E.hexRender (v, P, tuneRaw, v.quant ? E.quantMask() : 0u, n, buf); break;
             default: for (int i = 0; i < n; ++i) buf[i] = 0.0f; break;
         }
+        if (v.machine == M_SY_RAW || isHex (v.machine)) voiceFilter (k, j, P, buf, n);
         const float amp = v.vel * P[P_VOL];
         for (int i = 0; i < n; ++i)
         {
@@ -557,7 +840,6 @@ void impRender (int t, int n)
     }
     // the track's own posts: CHOIR's SPACE (its reverb, the middle into the track, the sides apart), HALO's WIDE
     const int pm = machineOf (P[P_MACH]);
-    for (int i = 0; i < n; ++i) side[i] = 0.0f;
     if (pm == M_CHOIR || tk.cvOn)
     {
         E.choirSpace (tk, t, P, mid, cvSide, n);
@@ -595,6 +877,7 @@ void noteOn (int t, int midi, float vel, float holdSec, int pad)
     }
     if (k.machine == KM_MUTANT) { muStart (k.mu, k.kp, midi, key, vel, holdSec); k.hits++; return; }
     if (k.machine == KM_REPLIK) { rkStart (k.rk, k.kp, midi, key, vel, holdSec); k.hits++; return; }
+    if (k.machine == KM_JUNO) { juStart (k.ju, k.kp, midi, key, vel, holdSec); k.hits++; return; }
     impNoteOn (t, midi, vel, holdSec, pad);
 }
 
@@ -605,6 +888,7 @@ void noteOff (int t, int midi)
     if (k.machine == KM_TAURUS) { if (k.tGate && k.tHeld && k.tNote == midi) { taurus_gate (t, 0); k.tGate = 0; k.tHeld = 0; } return; }
     if (k.machine == KM_MUTANT) { muRelease (k.mu, midi); return; }
     if (k.machine == KM_REPLIK) { rkRelease (k.rk, midi); return; }
+    if (k.machine == KM_JUNO) { juRelease (k.ju, midi); return; }
     // (IMPAKT's: the voice holding this key, if it still does: a key let go after another was pressed leaves the new one)
     impNoteOff (t, midi);
 }
@@ -619,6 +903,7 @@ void allOff()
         if (k.tGate) { taurus_gate (t, 0); k.tGate = 0; }
         for (auto& v : k.mu.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; v.stage = 2; }
         for (auto& v : k.rk.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; if (v.amp.stage) v.amp.stage = 4; }
+        for (auto& v : k.ju.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; v.stage = 3; }
     }
 }
 
@@ -732,7 +1017,8 @@ void renderChunk (int n, float* L, float* R)
         for (int i = 0; i < n; ++i) { k.mid[i] = 0.0f; k.side[i] = 0.0f; }
         switch (k.machine)
         {
-            case KM_EPROM: case KM_HALO: case KM_CHOIR: impRender (t, n); break;
+            case KM_EPROM: case KM_HALO: case KM_CHOIR: case KM_SYRAW: case KM_HEXBD: case KM_HEXSD: case KM_HEXTM: impRender (t, n); break;
+            case KM_JUNO: juRender (k.ju, k.kp, k.mid, k.side, n); break;
             case KM_TAURUS:
             {
                 if (k.tGate && ! k.tHeld && k.tHoldLeft > 0.0f) { k.tHoldLeft -= (float) n; if (k.tHoldLeft <= 0.0f) { taurus_gate (t, 0); k.tGate = 0; } }
@@ -846,6 +1132,10 @@ void init (float sr)
     E.sr = sr; E.bpm = 120.0f; E.running = 0; E.now = 0.0; E.clockAnchor = 0.0; E.posAnchor = 0.0;
     E.scaleMask = 0xFFFu; E.qsrc = -1;
     sk::epromFactory();
+    {
+        const float gg = sk::tanpi (20.0f / sr);
+        E.acA1 = 1.0f / (1.0f + gg * (gg + 1.41421356f)); E.acA2 = gg * E.acA1; E.acA3 = gg * E.acA2;
+    }
     for (int t = 0; t < NT; ++t)
     {
         impDefaults (E.tr[t], sk::M_EPROM);
@@ -868,6 +1158,18 @@ void init (float sr)
         for (int p = 0; p < KIT_PADS; ++p) k.rk.slots[p] = -1;
         k.rk.lvl = 0.0f; k.rk.pos = 0.0f; k.rk.posSlot = -1;
         for (auto& v : k.rk.v) { v.f.prepare (2.0 * (double) sr); v.os.prepare (2); v.active = 0; }
+        for (int j = 0; j < 2; ++j) { k.vf[j].reset(); k.vfenv[j] = 0.0f; k.vfLast[j] = -1.0f; k.vfOn[j] = 0; }
+        k.ju.rng.s = 0x5EEDu + (u32) t * 104729u;
+        for (int q = 0; q < JU_VOICES; ++q)
+        {
+            JuVoice& v = k.ju.v[q];
+            std::memset (&v, 0, sizeof (v));
+            v.os.reset (sk::HB2);
+            // (each voice its own: the cutoff and the pitch a voice chip sits at, the same at every load)
+            v.drC = (float) ((hash32 (0xC0FFEEu + (u32) (t * 8 + q)) >> 8) & 0xFFFF) / 32768.0f - 1.0f;
+            v.drP = (float) ((hash32 (0xBEEFu + (u32) (t * 8 + q)) >> 8) & 0xFFFF) / 32768.0f - 1.0f;
+        }
+        std::memset (k.ju.cho, 0, sizeof (k.ju.cho));
         k.machine = KM_EPROM;
     }
     taurus_init();
@@ -969,6 +1271,19 @@ EXPORT(kv_track_info)  const float* kv_track_info (int t)
         INFO[4] = (float) n; INFO[5] = k.rk.pos; INFO[6] = (float) k.rk.posSlot;
     }
     else if (k.machine == kv::KM_TAURUS) { INFO[4] = (float) k.tGate; INFO[5] = (float) k.tNote; }
+    else if (k.machine == kv::KM_JUNO)
+    {
+        int n = 0;
+        for (int q = 0; q < kv::JU_VOICES; ++q) { const auto& v = k.ju.v[q]; if (v.active) ++n; INFO[5 + q] = v.active ? (k.kp[kv::JU_VCA] >= 0.5f ? v.gv : v.env) : 0.0f; }
+        INFO[4] = (float) n; INFO[11] = k.ju.choTri; INFO[12] = k.ju.cutShown; INFO[13] = k.ju.lfo; INFO[14] = k.kp[kv::JU_CHORUS];
+    }
+    else if (k.machine == kv::KM_SYRAW || k.machine == kv::KM_HEXBD || k.machine == kv::KM_HEXSD || k.machine == kv::KM_HEXTM)
+    {
+        const int c = kv::E.tr[t].cur;
+        const sk::Voice& v = kv::E.tr[t].voice[c];
+        INFO[4] = v.active ? v.aenv : 0.0f; INFO[5] = v.active ? k.vfenv[c] : 0.0f; INFO[6] = v.ph[0]; INFO[7] = v.active ? v.cenv : 0.0f;
+        INFO[8] = v.active ? v.penv : 0.0f; INFO[9] = v.vel; INFO[10] = v.active ? 1.0f : 0.0f;
+    }
     return INFO;
 }
 static float IMPINFO[sk::EP_INFO + sk::HALO_INFO + 8];

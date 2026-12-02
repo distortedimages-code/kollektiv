@@ -2,13 +2,14 @@
 // settings, its strip, its steps, who touched it last), the samples it uses. Plain JSON.
 import { MACHINES, machineOf, machineDefaults, STRIP_DEFAULT, G_DEFAULT, G, KITS, scaleOf, scaleMask, MACHINE_INDEX,
   IMPAKT_PRESETS, OWN_PRESETS } from './defs.js';
+import { ALGO_DEFAULT, decode as algoDecode } from './algo.js';
 
 export const NT = 8;
 export const LENS = [16, 32, 64];
 
 export function newTrack(mid, preset) {
   const d = machineDefaults(mid);
-  const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), oct: 0, len: 16, steps: {}, locks: {}, smp: [], by: null, c: null };
+  const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), oct: 0, len: 16, steps: {}, locks: {}, smp: [], by: null, c: null, algo: null };
   if (mid === 'REPLIK8') { t.smp = KITS.CLASSIC.map(p => 'kit:' + p.file); t.kit = 'CLASSIC'; t.kp[15] = 1; }
   if (preset) applyPreset(t, preset);
   return t;
@@ -56,7 +57,7 @@ export const clone = s => JSON.parse(JSON.stringify(s));
 // what the timeline shows of a version
 export function summary(s) {
   return { bpm: s.bpm, root: s.root, scale: s.scale, name: s.name,
-    tracks: s.tracks.map(t => ({ m: t.m, n: Object.values(t.steps).reduce((a, x) => a + x.length, 0), c: t.c || null, by: t.by || null, mute: t.st[9] >= 0.5 })) };
+    tracks: s.tracks.map(t => ({ m: t.m, n: t.algo && t.algo.on ? algoDecode(t.algo).P : Object.values(t.steps).reduce((a, x) => a + x.length, 0), c: t.c || null, by: t.by || null, mute: t.st[9] >= 0.5, al: !!(t.algo && t.algo.on) })) };
 }
 
 // what the sequencer plays of a track
@@ -66,7 +67,12 @@ export function seqTrack(s, i) {
   const locks = {};
   for (const [st, L] of Object.entries(t.locks || {})) locks[st] = Object.entries(L).map(([k, v]) => { const [src, key] = k.split(':'); return [src, +key, v]; });
   return { m: MACHINE_INDEX[t.m], base: m.base, oct: t.oct, len: t.len, kit: t.m === 'REPLIK8' && t.kp[15] >= 0.5, mono: !!m.mono, tie: !!m.tie,
-    mute: t.st[9] >= 0.5, steps: t.steps, locks };
+    nr: !!m.nr, mute: t.st[9] >= 0.5, steps: t.steps, locks, algo: t.algo && t.algo.on ? t.algo : null };
+}
+// (0.2.0) a track's ALGO switched on: its rules as they were, or fresh ones (a drum's or a kit's: one sound to start)
+export function algoOn(t, kitOrDrum) {
+  if (!t.algo) t.algo = { ...ALGO_DEFAULT, pool: kitOrDrum ? 0x01 : ALGO_DEFAULT.pool };
+  t.algo.on = 1;
 }
 export function songMsg(s, withTracks = true) {
   const sc = scaleOf(s.scale);

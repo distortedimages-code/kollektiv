@@ -1,6 +1,6 @@
 // KOLLEKTIV — the page's side of the engine: the AudioContext at 44.1 kHz (MIFM1's TAURUS is tuned for it), the
 // worklet, the samples decoded and sent, and what the worklet reports.
-const VERSION = '0.1.3';
+const VERSION = '0.2.0';
 export let ctx = null, node = null;
 export const live = { tick: null, ready: false, error: null };
 const listeners = new Set();
@@ -31,7 +31,7 @@ export async function start() {
   try { silent = new Audio(silentWav(44100)); silent.loop = true; silent.setAttribute('playsinline', ''); silent.play().catch(() => {}); } catch (e) {}
   const [wasm] = await Promise.all([
     fetch('kollektiv.wasm?v=' + VERSION).then(r => r.arrayBuffer()),
-    ctx.audioWorklet.addModule('src/worklet.js?v=' + VERSION),
+    ctx.audioWorklet.addModule('worklet.js?v=' + VERSION),
   ]);
   const lite = /iPhone|iPod|Android/.test(navigator.userAgent) ? 0 : 0;
   node = new AudioWorkletNode(ctx, 'kollektiv', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { wasm, lite } });

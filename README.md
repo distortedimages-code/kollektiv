@@ -10,6 +10,7 @@ Built for the phone first: one big grid that does everything.
 
 - **MACH**: pick a machine for each of the eight tracks, then one of its sounds.
 - **SEQ**: draw notes step by step (16, 32 or 64 steps). Drag right to stretch a note, hold it to set its velocity and length.
+  Or switch a track to **ALGO** and let rules write it, in the spirit of the Torso T-1: a Euclidean rhythm (steps, pulses, rotation, division), repeats that speed up or slow down and climb the scale, a phrase that walks a pool of notes, chords and strums, grooves, accents, probability and random mutations that come back every few cycles. **BAKE** turns what it plays into steps you can edit by hand.
 - **KEYS**: play the grid like an instrument, or the sixteen pads of a kit. Turn on **REC** to record into the loop.
 - **SOUND**: eight encoders a page, for the machine and its track (filter, drive, octave, ducking, sends).
 - **MIX**: levels and mutes, plus the master section: sidechain ducking, a compressor, drive, a limiter, delay and reverb, all saved with the project.
@@ -26,15 +27,19 @@ Every note stays in the jam's key and scale. Change the scale and the whole jam 
 | **TAURUS** | A thick monophonic bass with two beating saws, a transistor ladder and a falling contour. |
 | **MUTANT** | Three operators in a loop that tips into chaos, a wavefolder, and a mutation on every note. |
 | **REPLIK8** | A sampler with two factory kits or your own samples, a tunable aliasing character and six analog filter models. |
+| **SY·RAW** | A raw virtual-analog voice: saw to pulse, detune, hard sync, a swarm of saws, a sub, through an MS-20 filter with its own envelope. |
+| **HEX·BD · HEX·SD · HEX·TM** | The hexagonal-pad analog kit of the early eighties: a softened triangle, transistor noise through a four-pole, a click and a bend, tuned into the scale. |
+| **JUNO** | Six voices after the 1984 polysynth: DCO saw and pulse with PWM, sub and noise, a four-position high-pass, a resonant four-pole that can whistle, ADSR, and the BBD chorus (I, II, I+II). |
 
-EPROM, HALO and CHOIR come from [IMPAKT](https://github.com/distortedimages-code/IMPAKT), TAURUS from [MIFM1](https://github.com/distortedimages-code/MIFM1), and the sampler from [REPLIK8](https://github.com/distortedimages-code/REPLIKANT). The engine is C++ compiled to WebAssembly (`core/`). The page is plain JavaScript (`web/src/`). The jams live in Supabase.
+EPROM, HALO, CHOIR, SY·RAW and the HEX kit come from [IMPAKT](https://github.com/distortedimages-code/IMPAKT), TAURUS from [MIFM1](https://github.com/distortedimages-code/MIFM1), and the sampler from [REPLIK8](https://github.com/distortedimages-code/REPLIKANT). The engine is C++ compiled to WebAssembly (`core/`). The page is plain JavaScript (`web/src/`). The jams live in Supabase.
 
 ## Building
 
 ```sh
 tools/build_wasm.sh     # core/ → web/kollektiv.wasm (clang, wasm32-wasi, the wasi-sdk 25 sysroot)
-tools/build_web.sh      # web/src/ → web/kollektiv.js (esbuild)
+tools/build_web.sh      # web/src/ → web/kollektiv.js and web/worklet.js (esbuild)
 node tools/render_test.mjs   # renders every machine offline: levels, NaNs, CPU
+node tools/render_new.mjs    # the same for SY·RAW, the HEX kit and JUNO
 ```
 
 `tools/make_presets.mjs` and `tools/make_kits.mjs` regenerate the factory sounds and kits from an IMPAKT checkout.

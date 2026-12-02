@@ -1,5 +1,6 @@
-// KOLLEKTIV — a slim stand-in for IMPAKT's sk_engine.h: only what EPROM, HALO and CHOIR (sk_eprom.cpp, sk_halo.cpp,
-// sk_choir.cpp, copied from IMPAKT unchanged) and CHOIR's SPACE (the VERB machine's network, kv_impakt_fx.cpp) need.
+// KOLLEKTIV — a slim stand-in for IMPAKT's sk_engine.h: only what EPROM, HALO, CHOIR and the HEX kit (sk_eprom.cpp,
+// sk_halo.cpp, sk_choir.cpp, sk_kit.cpp, copied from IMPAKT unchanged), SY·RAW (kv_impakt.cpp) and the VERB machine's
+// network (kv_impakt.cpp) need.
 // The machines' sources compile against this header instead of IMPAKT's whole engine (128 MB of state): the same
 // names, the same parameter numbers, the voices and tracks reduced to the fields these machines read and write.
 // IMPAKT (c) Yoann, GPL-3.0.
@@ -196,6 +197,12 @@ struct Voice
     EpromState ep;
     int   ti;
     int   quant;         // pitch quantiser on for this voice's track
+    // (0.2.0) SY·RAW and the HEX kit (sk_kit.cpp): their oscillators' phases, the HEX ladder, their envelopes, the
+    // AC coupling of SY·RAW's source
+    float ph[8];
+    float hx[12];
+    float penv, menv, cenv, ienv;
+    float acI1, acI2;
 };
 
 // ---- a track: the fields they use
@@ -258,6 +265,11 @@ public:
     void choirRender (Voice& v, const float* P, float tuneRaw, float tuneSt, u32 qm, int n, float* out);
     void choirSpace (Track& t, int ti, const float* P, float* out, float* side, int n);
     void choirInfo (int ti, float* out) const;
+    // (0.2.0) SY·RAW (kv_impakt.cpp, from IMPAKT sk_engine.cpp) and the HEX kit (sk_kit.cpp, unchanged)
+    float acA1 = 0.0f, acA2 = 0.0f, acA3 = 0.0f;
+    void syrawRender (Voice& v, const float* P, float tuneSt, int n, float* out);
+    void hexTrigger (Voice& v, const float* P);
+    void hexRender (Voice& v, const float* P, float tuneRaw, u32 qm, int n, float* out);
     // the VERB network
     void fxSetup (FxState& f, int m);
     void fxVerb (FxState& f, const float* P, const float* xL, const float* xR, const float* g, float* wL, float* wR, int n);

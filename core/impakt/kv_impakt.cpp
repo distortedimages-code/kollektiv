@@ -1,6 +1,7 @@
 // KOLLEKTIV — what EPROM, HALO and CHOIR need from the rest of IMPAKT's engine: the scale quantiser (sk_vintage.cpp's
 // qPitch, qInterval; sk_engine.cpp's quantMask, harmMask, harmRoot) and CHOIR's SPACE, the VERB machine's network
-// (sk_fx.cpp's fxSetup, VERB case, and fxVerb), copied unchanged. IMPAKT (c) Yoann, GPL-3.0.
+// (sk_fx.cpp's fxSetup, VERB case, and fxVerb), copied unchanged; and (0.2.0) SY·RAW, sk_engine.cpp's machine,
+// copied unchanged. IMPAKT (c) Yoann, GPL-3.0.
 #include "sk_engine.h"
 
 namespace sk {
@@ -336,4 +337,78 @@ void Engine::fxVerb (FxState& f, const float* P, const float* xL, const float* x
 }
 
 // ----------------------------------------------------------------- ECHO
+// ----------------------------------------------------------------- SY·RAW (0.2.0)
+// IMPAKT sk_engine.cpp, machineRender's M_SY_RAW case and the helpers it calls (ampTick, oscSawPulse, acCouple), copied
+// unchanged; tuneSt (TUNE, the note, the quantiser) comes from the caller as IMPAKT's machineRender has it
+namespace {
+inline float ampTickR (Voice& v, float attInc, float coef)
+{
+    if (v.astage == 0)      { v.aenv += attInc; if (v.aenv >= 1.0f) { v.aenv = 1.0f; v.astage = 1; } }
+    else if (v.astage == 1) { if (v.aHoldLeft > 0.0f) v.aHoldLeft -= 1.0f; else v.astage = 2; }
+    else                    v.aenv *= v.hrel > 0.0f ? v.hrel : coef;      // (DEC on HOLD: the gate shut, its release)
+    return v.ecrv < 0.9995f ? envCurve (v.aenv, v.astage, v.ecrv) : v.aenv;
+}
+inline float oscSawPulse (float ph, float dt, float wave, float pw)
+{
+    float saw = 2.0f * ph - 1.0f - polyblep (ph, dt);
+    float t2 = ph - pw; if (t2 < 0.0f) t2 += 1.0f;
+    float pulse = (ph < pw ? 1.0f : -1.0f) + polyblep (ph, dt) - polyblep (t2, dt);
+    return saw + (pulse - saw) * wave;
+}
+inline float acCouple (Voice& v, float x, float a1, float a2, float a3)
+{
+    const float v3 = x - v.acI2, v1 = a1 * v.acI1 + a2 * v3, v2 = v.acI2 + a2 * v.acI1 + a3 * v3;
+    v.acI1 = 2.0f * v1 - v.acI1; v.acI2 = 2.0f * v2 - v.acI2;
+    return x - 1.41421356f * v1 - v2;
+}
+} // namespace
+#define AC(x) acCouple (v, (x), acA1, acA2, acA3)
+
+void Engine::syrawRender (Voice& v, const float* P, float tuneSt, int n, float* out)
+{
+    const float isr = 1.0f / sr;
+    // --- virtual analog: saw/pulse, detune, hard sync, swarm, sub
+    {
+        float f1 = 65.41f * semis (tuneSt);
+        float wave = P[P_A];
+        float cents = P[P_B] * P[P_B] * 50.0f;
+        float sync = P[P_C];
+        float swarm = P[P_D];
+        float sub = P[P_E];
+        float pw = 0.5f - P[P_F] * 0.45f;
+        float r2 = semis (cents * 0.01f);
+        if (sync > 0.01f) r2 *= 1.0f + sync * 7.0f;
+        float dt1 = minf (f1 * isr, 0.45f), dt2 = minf (f1 * r2 * isr, 0.45f);
+        float spc = (5.0f + swarm * 35.0f) * 0.01f;
+        float swr[4] = { semis (spc), semis (-spc), semis (spc * 0.5f), semis (-spc * 0.5f) };
+        float a = 1.0f / (0.0015f * sr);
+        float dc = decayCoef (0.01f * powf_ (400.0f, P[P_DEC]), sr);
+        for (int i = 0; i < n; ++i)
+        {
+            v.ph[0] += dt1;
+            bool wrapped = false; float wfrac = 0.0f;
+            if (v.ph[0] >= 1.0f) { v.ph[0] -= 1.0f; wrapped = true; wfrac = v.ph[0] / dt1; }
+            float o1 = oscSawPulse (v.ph[0], dt1, wave, pw);
+            if (sync > 0.01f && wrapped) v.ph[1] = wfrac * dt2;
+            else { v.ph[1] += dt2; if (v.ph[1] >= 1.0f) v.ph[1] -= 1.0f; }
+            float o2 = oscSawPulse (v.ph[1], dt2, wave, pw);
+            v.ph[2] += dt1 * 0.5f; if (v.ph[2] >= 1.0f) v.ph[2] -= 1.0f;
+            float sb = oscSawPulse (v.ph[2], dt1 * 0.5f, 1.0f, 0.5f);
+            float sw = 0.0f;
+            if (swarm > 0.001f)
+                for (int k = 0; k < 4; ++k)
+                {
+                    float dk = minf (dt1 * swr[k], 0.45f);
+                    v.ph[3 + k] += dk; if (v.ph[3 + k] >= 1.0f) v.ph[3 + k] -= 1.0f;
+                    sw += 2.0f * v.ph[3 + k] - 1.0f - polyblep (v.ph[3 + k], dk);
+                }
+            float o = (o1 + o2) * 0.5f + sw * swarm * 0.22f + sb * sub * 0.6f;
+            out[i] = AC (o) * 1.7f * ampTickR (v, a, dc);
+            v.ns++;
+        }
+        v.level = v.aenv;
+    }
+}
+#undef AC
+
 } // namespace sk

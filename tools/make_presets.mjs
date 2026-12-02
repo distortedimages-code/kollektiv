@@ -1,4 +1,4 @@
-// Takes IMPAKT's factory presets for EPROM, HALO and CHOIR (web/src/presets.js, preset_levels.js of the IMPAKT repo)
+// Takes IMPAKT's factory presets for EPROM, HALO, CHOIR, SY·RAW and the HEX kit (web/src/presets.js, preset_levels.js of the IMPAKT repo)
 // and writes web/src/data/impakt_presets.js: per preset, the IMPAKT settings these machines read, and what of the track
 // (filter, drive, sends) goes to KOLLEKTIV's strip.
 //   node tools/make_presets.mjs /path/to/IMPAKT
@@ -15,6 +15,10 @@ const mid = (i, n) => (i + 0.5) / n;
 const MACH = {
   HALO: { d: [.5, .55, mid(6, 12), mid(0, 28), .3, .3, .2, mid(0, 4)] },
   CHOIR: { d: [.5, .5, .6, .35, .15, .55, 0, mid(0, 3)] },
+  'SY·RAW': { d: [.5, .3, .2, .4, 0, 0, .5, .3], vf: true },
+  'HEX·BD': { d: [.5, .55, .45, .72, .4, .45, .6, .25], vf: true },
+  'HEX·SD': { d: [.5, .4, .7, .62, .62, .5, .55, .35], vf: true },
+  'HEX·TM': { d: [.5, .5, .5, .78, .45, .4, .65, mid(1, 3)], vf: true },
   EPROM: { d: [.5, .55, mid(0, 8), mid(2, 8), mid(0, 8), 0, 0, mid(0, 4)],
     sd: [mid(2, 12), mid(0, 3), 0, .53, .5, .4357, .2, mid(0, 6), mid(0, 8), mid(0, 9), .5, 0, 0, 1, mid(0, 5), .5, mid(1, 6), .53867, mid(0, 2), mid(0, 2), 0] },
 };
@@ -26,16 +30,23 @@ for (let q = 0; q < 21; q++) KEEP.add(P.S1 + q);
 const r4 = v => Math.round(v * 10000) / 10000;
 const out = {};
 const defaults = {};
-for (const id of ['EPROM', 'HALO', 'CHOIR']) {
+// (0.2.0) SY·RAW and the HEX kit keep IMPAKT's voice filter and its envelope in their own settings (KOLLEKTIV runs it
+// in the voice, as IMPAKT does); the strip's filter stays open for them
+const VF = [P.FTYP, P.FREQ, P.RES, P.FENV, P.FDEC];
+for (const id of ['EPROM', 'HALO', 'CHOIR', 'SY·RAW', 'HEX·BD', 'HEX·SD', 'HEX·TM']) {
   const m = MACH[id];
+  const keep = k => KEEP.has(+k) || (m.vf && VF.includes(+k));
   const d = PR.resolve({}, m.d, 0.8, null, m.sd, 0);
-  defaults[id] = Object.fromEntries(Object.entries(d).filter(([k]) => KEEP.has(+k)).map(([k, v]) => [k, r4(v)]));
+  defaults[id] = Object.fromEntries(Object.entries(d).filter(([k]) => keep(k)).map(([k, v]) => [k, r4(v)]));
+  if (m.vf) for (const k of VF) if (!(k in defaults[id])) defaults[id][k] = k === P.FREQ ? 1 : k === P.RES ? 0.1 : k === P.FENV ? 0.5 : k === P.FDEC ? 0.3 : 0;
   out[id] = PR.LIST[id].map(([tag, name, params], i) => {
     const vals = PR.resolve(params, m.d, (VOL[id] || [])[i] || 0.8, null, m.sd, 0);
     const ip = {};
-    for (const k in vals) if (KEEP.has(+k)) ip[k] = r4(vals[k]);
+    for (const k in vals) if (keep(k)) ip[k] = r4(vals[k]);
+    if (m.vf) for (const k of VF) if (!(k in ip)) ip[k] = defaults[id][k];
     const ft = Math.floor((vals[P.FTYP] || 0) * 4);
-    const st = { cut: r4(vals[P.FREQ] ?? 1), res: r4(vals[P.RES] ?? 0.1), ftyp: ft >= 3 ? 0 : ft, drv: r4(Math.min(1, (vals[P.DRV] || 0) * 0.8)),
+    const st = m.vf ? { cut: 1, res: 0.1, ftyp: 0, drv: r4(Math.min(1, (vals[P.DRV] || 0) * 0.8)), rev: r4(vals[P.REV] || 0), dly: r4(vals[P.DLY] || 0) }
+      : { cut: r4(vals[P.FREQ] ?? 1), res: r4(vals[P.RES] ?? 0.1), ftyp: ft >= 3 ? 0 : ft, drv: r4(Math.min(1, (vals[P.DRV] || 0) * 0.8)),
       rev: r4(vals[P.REV] || 0), dly: r4(vals[P.DLY] || 0) };
     return { name, tag, ip, st };
   });
