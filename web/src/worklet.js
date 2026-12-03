@@ -58,7 +58,7 @@ class Kollektiv extends AudioWorkletProcessor {
     if (!this.ok) return;
     switch (d.type) {
       case 'song':
-        this.bpm = d.bpm; this.swing = d.swing; this.root = d.root; this.iv = d.iv;
+        this.tempo(d.bpm); this.swing = d.swing; this.root = d.root; this.iv = d.iv;
         x.kv_set_scale(d.mask); x.kv_set_g(0, d.bpm);
         if (d.tracks) this.tracks = d.tracks;
         for (let t = 0; t < 8; t++) this.replan(t);
@@ -144,6 +144,17 @@ class Kollektiv extends AudioWorkletProcessor {
   }
 
   stepLen() { return sampleRate * 60 / Math.max(20, this.bpm) / 4; }
+  // (0.6.1) a new tempo while it plays: the clock counts samples since play, so everything it holds in samples is
+  // scaled to stay on the same beat (without it, a slower tempo put the next step far ahead: silence; a faster one
+  // fired a burst of steps at once)
+  tempo(v) {
+    const r = Math.max(20, this.bpm) / Math.max(20, v);
+    this.bpm = v;
+    if (!this.playing || Math.abs(r - 1) < 1e-9) return;
+    this.pos *= r; this.nextAt *= r;
+    for (const e of this.queue) e.at *= r;
+    for (const h of this.held.values()) h.atPos *= r;
+  }
   // a track's ALGO plan, made again when the track or the scale changes; a track that leaves ALGO drops what it queued
   replan(t) {
     const tr = this.tracks[t];
