@@ -206,6 +206,7 @@ input { font: inherit; }
 .knob .dial canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .knob .kt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .knob b { font: 700 10px var(--silk); color: var(--dim); letter-spacing: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.knob b.lng { font-size: 9px; letter-spacing: 0; }
 .knob span { font: 26px var(--vt); color: var(--amber); line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .knob span.long { font-size: 21px; }
 .knob.act { border-color: var(--amber); } .knob.act b { color: var(--amber); }

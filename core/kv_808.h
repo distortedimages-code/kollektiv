@@ -37,6 +37,9 @@ struct SdVoice
     float et = 0.0f, en = 0.0f, ec = 0.0f; int at = 0, an = 0, ab = 0, hold = 0;
     float bend = 0.0f, s[4] = { 0, 0, 0, 0 }, pulse = 0.0f, jit = 0.0f, lvl = 1.0f;
     float dcx = 0.0f, dcy = 0.0f;
+    // (0.13.0) the modulator (its phase, its envelope), the tone's last sample (SELF FM), the bent core's cycle, the
+    // rail's noise, the noise's last sample (NOISE FM), the accent
+    float mph = 0.0f, em = 0.0f, fb = 0.0f, cyc = 1.0f, rail = 0.0f, nzp = 0.0f, acc = 0.0f;
     unsigned rnd = 1u;
 };
 struct SDS8
@@ -48,6 +51,10 @@ struct SDS8
     float comb[4][SD_ROOM], cl[4], ap[2][1024]; int cw[4], aw[2];
     float gate = 0.0f; int gateLeft = 0;
     float lvl[SD_VOICES];
+    // (0.13.0) VOLT: the kit's last chunk (FB FM, FB AM), PUNCH's followers, SATURATE's oversampler
+    float bus[64]; int busN = 0;
+    float fast = 0.0f, slow = 0.0f;
+    dsp::Oversampler os;
 };
 void sdInit (SDS8& d);
 void sdStart (SDS8& d, const float* kp, int pad, float vel, unsigned scaleMask);

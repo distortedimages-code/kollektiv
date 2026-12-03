@@ -4,7 +4,7 @@ import * as audio from './audio.js';
 import * as store from './store.js';
 import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, STRIP_DEFAULT, FX_PAGES, FX_DEFAULT, MASTER_PAGES,
   MOD_N, MOD_TYPES, MOD_COL, MOD_GLYPH, modKnobs, modDefault, mappable, codeOf, LFO_WAVES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, G_DEFAULT, PEOPLE_COLORS, EP_LABELS,
-  ALGO_PAGES, algoFmt, RK, RK_MODES, replikPages, SYNC_BEATS, SLICE_DIVS, GRAN_DEFAULT, machineDefaults } from './defs.js';
+  ALGO_PAGES, algoFmt, RK, RK_MODES, replikPages, SYNC_BEATS, SLICE_DIVS, GRAN_DEFAULT, machineDefaults, SDS_EXT } from './defs.js';
 import * as ST from './sampletools.js';
 import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT,
   NPAT, syncPats, switchPat, patEmpty, copyPat, pastePat, clearPat, chainMsg,
@@ -472,6 +472,7 @@ function migrate(p) {
     t.fx = FX_DEFAULT.map((d, k) => t.fx && t.fx[k] !== undefined ? t.fx[k] : d);      // (0.7.0)
     if (!t.mods || t.mods.length !== MOD_N) t.mods = modDefault();                     // (0.9.0)
     if (!t.pp || t.pp.length !== NPAT) t.pp = Array.from({ length: NPAT }, (_, j) => (t.pp && t.pp[j]) || null);
+    if (t.m === 'SDS·8' && t.kp.length < 48) t.kp = [...t.kp, ...SDS_EXT.slice(t.kp.length - 32)];   // (0.13.0) FM, VOLT at rest
   }
 }
 
@@ -1566,7 +1567,7 @@ function makeKnob(k, trackOf, io) {
   const get = io && io.get ? io.get : () => getV(k, trackOf());
   const set = io && io.set ? io.set : v => setV(k, v, trackOf());
   const locked = io && io.locked ? io.locked : () => false;
-  const cv = h('canvas'), val = h('span'), lab = h('b', {}, k.label);
+  const cv = h('canvas'), val = h('span'), lab = h('b', k.label.length > 7 ? { class: 'lng' } : {}, k.label);   // (0.13.0) the long names tighter
   const el = h('div', { class: 'knob' }, h('div', { class: 'dial' }, cv), h('div', { class: 'kt' }, lab, val));
   let S2 = null, drag = null, sz = '';
   // a stepped knob: its count, the step a value is on, a step's value (vals: the values the engine expects, IMPAKT's)

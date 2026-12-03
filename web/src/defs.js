@@ -267,19 +267,28 @@ export const V808_DEFAULT = [0.4, 0.5, 0.4, 0.3, 0.1, 0.05, 0.3, 0.8,  0.5, 0.5,
   0.5, 0.5, 0.5, 0.5, 0.35, 0.05, 0.25, 0.7,  0.4, 0.5, 0.55, 0.5, 0.5, 0.5, 0.4, 0.6,  0.5, 0.5, 0.5, 0.5, 0.4, 0.5, 0.3, 0.7,
   0.4, 0.12, 0.08, 0.6, 0.5, 0.35, 0.35, 0.75];
 // (0.12.0) SDS·8: Simmons' five channels (MIFM1's SDS voice), sixteen pads, the BRAIN (core kv_sds.cpp)
+export const SDS_RATIOS = ['0.5', '0.75', '1', '1.41', '1.5', '1.59', '2', '2.76', '3', '3.5', '5.4', '7.1'];
+// (0.13.0) FM and VOLT at rest: the SDS·8 of 0.12.0 (what an older jam's SDS·8 is given)
+export const SDS_EXT = [0, 0, 0, 2.5 / 12, 0.5, 0, 0, 0,  0, 0, 0, 0, 0, 0, 0, 0];
 export const SDS_PADS = ['KICK', 'SNARE', 'HI TOM', 'MID TOM', 'LOW TOM', 'KICK HARD', 'RIM', 'PERC', 'TOM 1', 'TOM 2', 'TOM 3', 'TOM 4', 'TOM 5', 'TOM 6', 'TOM 7', 'TOM 8'];
 const sdsCh = (id, b) => ({ id, knobs: [k('PITCH', 'kp', b, bip(24, 'st'), { bip: true }),
   k('BEND', 'kp', b + 1, v => { const x = 2 * v - 1, st = Math.round(48 * x * (0.3 + 0.7 * Math.abs(x))); return st === 0 ? 'OFF' : (st > 0 ? 'DOWN ' : 'UP ') + Math.abs(st); }, { bip: true }),
   k('DECAY', 'kp', b + 2, v => sec(0.02 * Math.pow(2, v * 7.6))), k('FILTER', 'kp', b + 3, v => hz(60 * Math.pow(2, v * 7.9)) + 'Hz'),
   k('N.DECAY', 'kp', b + 4, v => '×' + Math.pow(2, (v - 0.5) * 4).toFixed(2)), k('BALANCE', 'kp', b + 5, v => v < 0.01 ? 'TONE' : v > 0.99 ? 'NOISE' : 'N ' + pct(v)),
   k('CLICK', 'kp', b + 6), k('LEVEL', 'kp', b + 7)] });
-MACHINES.push({ id: 'SDS·8', name: 'SDS·8', long: 'SIMMONS SDS-8 · TONE + NOISE · GATED ROOM', base: 36, kit: true, drum: true, color: '#e23ae0', pads: SDS_PADS,
+MACHINES.push({ id: 'SDS·8', name: 'SDS·8', long: 'SIMMONS SDS-8 · FM · OVERVOLT · GATED ROOM', base: 36, kit: true, drum: true, color: '#e23ae0', pads: SDS_PADS,
   pages: [sdsCh('KICK', 0), sdsCh('SNARE', 8), sdsCh('TOMS', 16),
     { id: 'BRAIN', knobs: [k('DYNAMICS', 'kp', 24), k('DRIVE', 'kp', 25), k('2ND SKIN', 'kp', 26, off(pct)), k('ROOM', 'kp', 27, off(pct)), k('SIZE', 'kp', 28),
       k('GATE', 'kp', 29, v => Math.round((0.05 + 0.6 * v * v) * 1000) + 'ms'), k('SPREAD', 'kp', 30, v => '±' + Math.round(2 + 10 * v) + 'st'), k('VOLUME', 'kp', 31)] },
+    // (0.13.0) pushed as the 909·OVR and the 808·OVR: the core's FM, the VOLT page
+    { id: 'FM', knobs: [k('KICK FM', 'kp', 32, off(pct)), k('SNARE FM', 'kp', 33, off(pct)), k('TOMS FM', 'kp', 34, off(pct)),
+      k('RATIO', 'kp', 35, list(SDS_RATIOS.map(r => '×' + r)), st(12)), k('FM DECAY', 'kp', 36, v => '×' + (0.05 * Math.pow(2, v * 7.3)).toFixed(2)),
+      k('SELF FM', 'kp', 37, off(pct)), k('NOISE FM', 'kp', 38, off(pct)), k('FILTER FM', 'kp', 39, off(pct))] },
+    { id: 'VOLT', knobs: [k('VOLTAGE', 'kp', 40, v => (9 + v * 9).toFixed(1) + 'V'), k('FB FM', 'kp', 41, off(pct)), k('FB AM', 'kp', 42, off(pct)),
+      k('NOISE INJ', 'kp', 43, off(pct)), k('BENT', 'kp', 44, off(pct)), k('ACCENT', 'kp', 45, off(pct)), k('PUNCH', 'kp', 46, off(pct)), k('SATURATE', 'kp', 47, off(pct))] },
   ] });
 export const SDS_DEFAULT = [0.5, 0.715, 0.52, 0.55, 0.45, 0.1, 0.6, 0.8,  0.5, 0.56, 0.57, 0.78, 0.55, 0.6, 0.22, 0.75,
-  0.5, 0.765, 0.64, 0.55, 0.55, 0.16, 0.42, 0.75,  0.6, 0.45, 0.2, 0.25, 0.5, 0.4, 0.4, 0.75];
+  0.5, 0.765, 0.64, 0.55, 0.55, 0.16, 0.42, 0.75,  0.6, 0.45, 0.2, 0.25, 0.5, 0.4, 0.4, 0.75, ...SDS_EXT];
 export const WEST_DEFAULT = [0.35, 0.3, 0.1, 0.3, 0, 0, 0.1, 0.25, 0.5, 0.5, 0.5 / 3, 0.25, 2.5 / 3, 0, 0, 0];
 export const V909_DEFAULT = [0.45, 0.5, 0.5, 0.5, 0.15, 0.1, 0.35, 0.8,  0.5, 0.5, 0.6, 0.45, 0.2, 0.15, 0.3, 0.7,
   0.5, 0.5, 0.5, 0.5, 0.4, 0.1, 0.3, 0.7,  0.3, 0.5, 0.5, 0.5, 0.35, 0.6, 0.6, 0.6,  0.5, 0.5, 0.5, 0.5, 0.5, 0.6, 0.35, 0.7,
@@ -390,6 +399,7 @@ export function machineDefaults(id) {
 const v9p = o => { const a = V909_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
 const v8p = o => { const a = V808_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
 const sdp = o => { const a = SDS_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
+const sdr = i => (i + 0.5) / 12;      // (an SDS·8 RATIO: its place in SDS_RATIOS)
 export const OWN_PRESETS = {
   // (0.10.0) 909·OVR: kp 40 VOLTAGE, 41 FB FM, 42 FB AM, 43 DYNAMICS, 44 ACCENT, 45 PUNCH, 46 SATURATE
   '909': [
@@ -431,6 +441,14 @@ export const OWN_PRESETS = {
     { name: 'ELECTRIC SNARE', kp: sdp({ 11: 0.88, 13: 0.75, 14: 0.45, 10: 0.5, 9: 0.6, 27: 0.4, 29: 0.3 }) },
     { name: 'TABLA UP', kp: sdp({ 1: 0.3, 17: 0.25, 9: 0.4, 19: 0.75, 21: 0.05, 26: 0.4, 27: 0.15 }) },
     { name: 'HARD BRAIN', kp: sdp({ 25: 0.95, 24: 0.9, 6: 0.85, 14: 0.5, 22: 0.6, 27: 0.25 }) },
+    // (0.13.0) 32 KICK FM 33 SNARE FM 34 TOMS FM 35 RATIO 36 FM DECAY 37 SELF FM 38 NOISE FM 39 FILTER FM · 40 VOLTAGE
+    // 41 FB FM 42 FB AM 43 NOISE INJ 44 BENT 45 ACCENT 46 PUNCH 47 SATURATE
+    { name: 'OVERVOLT', kp: sdp({ 40: 0.6, 25: 0.65, 41: 0.15, 42: 0.15, 45: 0.6, 46: 0.4, 47: 0.4, 32: 0.2, 33: 0.25, 35: sdr(2), 36: 0.35, 31: 0.55 }) },
+    { name: 'FM ZAP', kp: sdp({ 32: 0.55, 33: 0.5, 34: 0.5, 35: sdr(5), 36: 0.3, 39: 0.35, 1: 0.8, 17: 0.85, 40: 0.3, 27: 0.2 }) },
+    { name: 'NOISE RAIL', kp: sdp({ 43: 0.7, 38: 0.4, 40: 0.4, 47: 0.3, 5: 0.25, 13: 0.7, 46: 0.3, 31: 0.62 }) },
+    { name: 'CIRCUIT BENT', kp: sdp({ 44: 0.7, 37: 0.4, 43: 0.3, 34: 0.3, 35: sdr(6), 36: 0.6, 27: 0.3, 40: 0.35 }) },
+    { name: 'METAL TOMS', kp: sdp({ 34: 0.6, 35: sdr(7), 36: 0.75, 39: 0.3, 26: 0.5, 27: 0.4, 28: 0.7, 33: 0.35, 17: 0.8 }) },
+    { name: 'MELTDOWN', kp: sdp({ 40: 0.9, 41: 0.55, 42: 0.45, 37: 0.5, 43: 0.45, 44: 0.35, 47: 0.7, 46: 0.5, 25: 0.85, 32: 0.35, 33: 0.4, 34: 0.4, 35: sdr(2), 31: 0.52 }) },
   ],
   TAURUS: [
     { name: 'TAURUS ROAR', kp: [0.5 / 9, 0.35, 0.5, 0.3, 0.25, 0.78, 0.55, 0] },
