@@ -226,7 +226,9 @@ export function bake(a, n, kit, len16) {
 // to a note sometimes take a quieter copy of it (ghosts). The track varies over four passes of its loop (the fourth:
 // a fill in its last quarter). The decisions are fixed by the SEED (the dice draws another), and a decision taken at
 // a low VARY stays as it turns up: the knob only adds. The worklet and the page run this same code.
-export function varyPlan(steps, L, amt, seed, n, kit, tie) {
+// loose: the off beats lean late and every note moves a hair (off the 16ths); else (the default) all stays on the grid:
+// the repeat falls on the next step, if it is free
+export function varyPlan(steps, L, amt, seed, n, kit, tie, loose = false) {
   const a = Math.max(0, Math.min(1, amt || 0)), sd = (seed | 0) + 7;
   const notesAt = s => steps[s] || [];
   const variants = [];
@@ -238,7 +240,7 @@ export function varyPlan(steps, L, amt, seed, n, kit, tie) {
     for (let s = 0; s < L; s++) {
       for (const [deg, vel, len, off] of notesAt(s)) {
         if (s % 4 !== 0 && rB(s, deg, 1) < 0.12 * a) { ev[s].push({ dt: 0, deg, vel, len, drop: 1 }); continue; }
-        let dt = (off || 0) + (s & 1 ? 0.17 * a : 0) + (rB(s, deg, 2) - 0.5) * 0.14 * a;
+        let dt = (off || 0) + (loose ? (s & 1 ? 0.17 * a : 0) + (rB(s, deg, 2) - 0.5) * 0.14 * a : 0);
         let ln = len;
         if (len > 0) {
           if (rB(s, deg, 3) < 0.3 * a) ln = len * (rB(s, deg, 4) < 0.5 ? 2 : 1.5);
@@ -249,7 +251,10 @@ export function varyPlan(steps, L, amt, seed, n, kit, tie) {
         let dg = deg;
         if (!kit && rP(s, deg, 7) < (0.16 + 0.1 * fill) * a) dg = deg + [2, -2, n, -n, 4][Math.floor(rP(s, deg, 8) * 5)];
         ev[s].push({ dt, deg: dg, vel: v, len: ln, moved: dg !== deg });
-        if (!tie && rP(s, deg, 9) < (fill ? 0.3 : 0.1) * a) ev[s].push({ dt: dt + 0.5, deg: dg, vel: v * 0.7, len: 0.4, add: 1 });
+        if (!tie && rP(s, deg, 9) < (fill ? 0.3 : 0.1) * a) {
+          if (loose) ev[s].push({ dt: dt + 0.5, deg: dg, vel: v * 0.7, len: 0.4, add: 1 });
+          else if (!notesAt((s + 1) % L).length) ev[(s + 1) % L].push({ dt: off || 0, deg: dg, vel: v * 0.7, len: 1, add: 1 });
+        }
       }
     }
     // ghosts: an empty step beside a note, a quieter copy of its neighbour (off beats first; the fill: the last quarter)
@@ -260,7 +265,8 @@ export function varyPlan(steps, L, amt, seed, n, kit, tie) {
       if (!src) continue;
       const odds = (s & 1 ? 0.24 : 0.1) * a + (fill && s >= L * 0.75 ? 0.3 * a : 0);
       if (rP(s, 0, 11) >= odds) continue;
-      ev[s].push({ dt: (s & 1 ? 0.17 * a : 0), deg: src[0], vel: Math.max(0.05, src[1] * 0.55), len: Math.min(1, src[2] || 1), add: 1, ghost: 1 });
+      if (ev[s].length) continue;
+      ev[s].push({ dt: loose && (s & 1) ? 0.17 * a : 0, deg: src[0], vel: Math.max(0.05, src[1] * 0.55), len: Math.min(1, src[2] || 1), add: 1, ghost: 1 });
     }
     variants.push(ev);
   }

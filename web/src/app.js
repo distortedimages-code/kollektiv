@@ -903,9 +903,15 @@ function varyStrip() {
   } });
   dice.innerHTML = '<svg viewBox="0 0 14 14"><rect x="1" y="1" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"/><rect x="3.5" y="3.5" width="2" height="2" fill="currentColor"/><rect x="8.5" y="8.5" width="2" height="2" fill="currentColor"/><rect x="6" y="6" width="2" height="2" fill="currentColor"/><rect x="8.5" y="3.5" width="2" height="2" fill="currentColor"/><rect x="3.5" y="8.5" width="2" height="2" fill="currentColor"/></svg>';
   const keep = h('button', { class: 'key', title: 'Write this take into the steps', onclick: e => keepVary(e.currentTarget) }, 'KEEP');
+  // ON GRID (the default): the take stays on the 16ths; LOOSE: off beats late, notes a hair off
+  const feel = h('button', { class: 'key' + (t.vary && t.vary.loose ? ' on' : ''), title: 'On the grid, or loose', onclick: () => {
+    t.vary = { seed: 1, amt: 0, ...(t.vary || {}), loose: !(t.vary && t.vary.loose) };
+    feel.classList.toggle('on', t.vary.loose); feel.textContent = t.vary.loose ? 'LOOSE' : 'GRID';
+    paintSeq(); pushSeq(i); touched(i); popValue('VARY', t.vary.loose ? 'LOOSE · OFF THE GRID' : 'ON THE GRID');
+  } }, t.vary && t.vary.loose ? 'LOOSE' : 'GRID');
   requestAnimationFrame(show);
   show();
-  return h('div', { class: 'vary' }, bar, dice, keep);
+  return h('div', { class: 'vary' }, bar, feel, dice, keep);
 }
 // KEEP: the take of the first pass written into the steps (its grooves as offsets, its lengths, its ghosts); VARY
 // back to 0, the sequence as written is now this one (the one before stays in the timeline)
@@ -917,7 +923,7 @@ function keepVary(btn) {
     setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'KEEP'; btn.classList.remove('live'); } }, 1800);
     return;
   }
-  const vp = varyPlan(t.steps, t.len, t.vary.amt, t.vary.seed, scaleOf(S.p.scale).iv.length, isKit(t), !!mach().tie);
+  const vp = varyPlan(t.steps, t.len, t.vary.amt, t.vary.seed, scaleOf(S.p.scale).iv.length, isKit(t), !!mach().tie, !!t.vary.loose);
   const steps = {};
   vp.variants[0].forEach((L, st) => {
     for (const e of L) {
@@ -998,7 +1004,7 @@ function paintSeq() {
   // VARY's take (its first pass): the ghosts it adds, the notes it drops, the ones it moves or stretches
   const va = new Map();
   if (t.vary && t.vary.amt >= 0.005 && !isAlgo(t)) {
-    const vp = varyPlan(t.steps, t.len, t.vary.amt, t.vary.seed, scaleOf(S.p.scale).iv.length, isKit(t), !!mach().tie);
+    const vp = varyPlan(t.steps, t.len, t.vary.amt, t.vary.seed, scaleOf(S.p.scale).iv.length, isKit(t), !!mach().tie, !!t.vary.loose);
     vp.variants[0].forEach((L, st) => { for (const e of L) {
       const k = st + ':' + e.deg;
       if (e.drop) va.set(k, 'vd'); else if (e.add && !va.has(k)) va.set(k, 'vg'); else if (e.moved && !va.has(k)) va.set(k, 'vg');
