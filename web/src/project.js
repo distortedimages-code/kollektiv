@@ -99,9 +99,10 @@ export function toggleNote(t, step, deg, mono, vel = 0.85, len = 1) {
   if (L.length) t.steps[step] = L; else { delete t.steps[step]; if (t.locks) delete t.locks[step]; }
   return i < 0;
 }
-export function setNote(t, step, deg, vel, len, mono) {
+// (off: REC unquantised, where in the step the note was played, -0.5 .. 0.5 of a step)
+export function setNote(t, step, deg, vel, len, mono, off = 0) {
   const L = (t.steps[step] || []).filter(n => n[0] !== deg && !mono);
-  L.push([deg, vel, len]);
+  L.push(off ? [deg, vel, len, Math.round(off * 1000) / 1000] : [deg, vel, len]);
   t.steps[step] = L;
 }
 // a new length: shorter cuts, longer repeats what there is

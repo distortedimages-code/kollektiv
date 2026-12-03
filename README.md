@@ -6,12 +6,12 @@ Start a jam, send the link, take turns. Whoever opens it picks a nickname and ad
 
 ▶ **Play: https://distortedimages-code.github.io/kollektiv/**
 
-Built for the phone first: one big grid that does everything.
+Built for the phone first: one big grid that does everything. The home page starts a jam or joins one (its link or its code); a jam you join greets you with its latest riff to play and a move to make: add a beat, add a melody, drop a sample, or tweak what's there (✕ and it stops asking in that jam).
 
 - **MACH**: pick a machine for each of the eight tracks, then one of its sounds.
 - **SEQ**: draw notes step by step (16, 32 or 64 steps). Drag right to stretch a note, hold it to set its velocity and length.
   Or switch a track to **ALGO** and let rules write it, in the spirit of the Torso T-1: a Euclidean rhythm (steps, pulses, rotation, division), repeats that speed up or slow down and climb the scale, a phrase that walks a pool of notes, chords and strums, grooves, accents, probability and random mutations that come back every few cycles. **BAKE** turns what it plays into steps you can edit by hand.
-- **KEYS**: play the grid like an instrument, or the sixteen pads of a kit. Turn on **REC** to record into the loop.
+- **KEYS**: play the grid like an instrument, or the sixteen pads of a kit. **●** (next to play, or REC in KEYS) records what you play into the loop, quantised to 1/16 by default (Q: 1/16, 1/8 or OFF, which keeps your timing).
 - **SOUND**: eight encoders a page, for the machine and its track (filter, drive, octave, ducking, sends).
 - **MIX**: levels and mutes, plus the master section: sidechain ducking, a compressor, drive, a limiter, delay and reverb, all saved with the project.
 

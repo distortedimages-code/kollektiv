@@ -39,6 +39,7 @@ const S = {
   playing: false, rec: false, peers: [], room: null, step: -1, frac: 0, tick: null, lastHits: new Array(8).fill(0),
   flash: new Array(8).fill(0), popUntil: 0, padSel: {}, newIds: new Set(), lastNoteCell: null,
   algoPage: {}, algoFx: { last: -1, at: 0, i: -1 },
+  quant: store.quant(),
 };
 const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
 if (/[?&]local\b/.test(location.search)) window.__kv = { S, get slotOf() { return slotOf; } };   // (local tests)
@@ -291,25 +292,39 @@ function door(msg) {
   const input = h('input', { type: 'text', maxlength: 14, placeholder: 'NICKNAME', value: (S.me && S.me.nick) || '', autocomplete: 'off', autocapitalize: 'characters' });
   const colors = h('div', { class: 'colors' }, PEOPLE_COLORS.map(c => h('button', { style: 'background:' + c, class: c === color ? 'on' : '', onclick: e => { color = c; [...colors.children].forEach(b => b.classList.toggle('on', b === e.currentTarget)); } })));
   const err = h('div', { class: 'err' }, msg || '');
-  const go = async () => {
+  // (the nickname first, the sound woken by this very tap, then the jam: a new one, or the one asked for)
+  const go = async (jamId) => {
     const nick = input.value.trim().toUpperCase().replace(/[^A-Z0-9 _\-.!?]/g, '').slice(0, 14);
     if (!nick) { err.textContent = 'TYPE A NICKNAME FIRST'; input.focus(); return; }
     S.me = { id: (S.me && S.me.id) || randomId(), nick, color };
     store.setMe(S.me);
     err.textContent = '';
     try { await audio.start(); } catch (e) { err.textContent = 'AUDIO FAILED: ' + e.message; return; }
-    if (joining) openJam(hash); else createJam();
+    if (jamId) { history.replaceState(null, '', '#' + jamId); openJam(jamId); } else createJam();
   };
-  input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') go(joining ? hash : null); });
+  // JOIN: a jam's link or its code, pasted
+  const code = h('input', { type: 'text', class: 'code', placeholder: 'PASTE A LINK OR CODE', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const joinRow = h('div', { class: 'joinrow', style: 'display:none' }, code, h('button', { class: 'key on', onclick: () => {
+    const m = /#?([a-z0-9]{6,24})\s*$/i.exec(code.value.trim());
+    if (!m) { err.textContent = 'THAT IS NOT A JAM LINK'; return; }
+    go(m[1].toLowerCase());
+  } }, 'GO'));
+  code.addEventListener('keydown', e => { if (e.key === 'Enter') joinRow.querySelector('button').click(); });
   const recent = store.recent().filter(r => r.id !== hash).slice(0, 6);
   app.append(h('div', { class: 'door' },
     cv,
     h('h1', {}, 'KOLLEKTIV'),
     h('p', {}, joining ? 'You were invited to a jam. Pick a name and jump in.' : 'Make music together, one riff at a time. Start a jam, send the link, take turns.'),
     h('label', {}, 'YOUR NAME'), input, colors,
-    h('button', { class: 'big', onclick: go }, joining ? 'ENTER THE JAM' : 'NEW JAM'),
+    joining
+      ? h('div', { class: 'doorbtns' }, h('button', { class: 'big', onclick: () => go(hash) }, 'ENTER THE JAM'),
+          h('button', { class: 'big ghost', onclick: () => { history.replaceState(null, '', location.pathname + location.search); go(null); } }, 'NEW JAM'))
+      : h('div', { class: 'doorbtns' }, h('button', { class: 'big', onclick: () => go(null) }, 'START A JAM'),
+          h('button', { class: 'big ghost', onclick: () => { joinRow.style.display = joinRow.style.display === 'none' ? 'flex' : 'none'; if (joinRow.style.display === 'flex') code.focus(); } }, 'JOIN A JAM')),
+    joinRow,
     err,
-    recent.length ? h('div', { class: 'recent' }, h('label', {}, 'YOUR JAMS'), recent.map(r => h('button', { onclick: () => { location.hash = r.id; door(); } }, r.name || r.id, h('span', {}, ago(new Date(r.at).toISOString()))))) : null,
+    recent.length ? h('div', { class: 'recent' }, h('label', {}, 'YOUR JAMS'), recent.map(r => h('button', { onclick: () => go(r.id) }, r.name || r.id, h('span', {}, ago(new Date(r.at).toISOString()))))) : null,
   ));
   doorAnim(cv);
 }
@@ -363,6 +378,63 @@ async function openJam(id) {
   store.remember(id, S.p.name);
   enterJam();
   if (d && d.state && last && d.base !== last.id) toast('NEW RIFFS SINCE YOUR LAST VISIT');
+  if (!store.welcomeOff(id)) welcome();
+}
+
+// (0.4.0) the welcome card of a jam joined: hear where it is, then a move to make (a beat, a melody, a sample, or a
+// change to what is there). Short, out of the way; ✕ and it is not asked again in this jam
+function welcome() {
+  const last = S.versions[S.versions.length - 1];
+  const playB = h('button', { class: 'wplay' + (S.playing ? ' on' : ''), onclick: () => { togglePlay(); playB.classList.toggle('on', S.playing); playB.querySelector('b').textContent = S.playing ? 'STOP' : 'PLAY IT'; } },
+    h('i'), h('b', {}, S.playing ? 'STOP' : 'PLAY IT'), h('span', {}, last ? 'V' + S.versions.length + ' · BY ' + (last.author || last.nick || '?') : 'THE LATEST RIFF'));
+  const move = (id, title, line, icon) => {
+    const b = h('button', { class: 'move', onclick: () => { closeSheet(); doMove(id); } }, h('em'), h('b', {}, title), h('span', {}, line));
+    b.querySelector('em').innerHTML = icon;
+    return b;
+  };
+  openSheet(h('div', {},
+    h('h3', {}, h('span', {}, "WHAT'S YOUR MOVE?"), h('button', { class: 'key nope', title: "Don't ask again in this jam", onclick: () => { store.setWelcomeOff(S.pid); closeSheet(); toast('OK, NOT ASKING AGAIN HERE'); } }, '✕')),
+    playB,
+    h('div', { class: 'moves' },
+      move('BEAT', 'ADD A BEAT', 'Drums ready. Go.', ICON.SEQ),
+      move('MELODY', 'ADD A MELODY', 'A synth, picked blind.', ICON.KEYS),
+      move('SAMPLE', 'DROP A SAMPLE', 'From your phone, straight in.', ICON.MACH),
+      move('TWEAK', 'TWEAK IT', "Change anything. Nothing's lost.", ICON.SOUND)),
+  ), 'welcome');
+}
+// the track a new part goes on: an empty one (a drum's for a beat if there is one), else the one with the fewest notes
+function freeTrack(prefer) {
+  const notes = t => isAlgo(t) ? 99 : Object.values(t.steps).reduce((a, x) => a + x.length, 0);
+  const T = S.p.tracks.map((t, i) => ({ t, i, n: notes(t) }));
+  const empty = T.filter(x => x.n === 0);
+  const pick = (prefer && empty.find(x => prefer(x.t))) || empty[0] || T.slice().sort((a, b) => a.n - b.n)[0];
+  return pick.i;
+}
+const SYNTHS = ['JUNO', 'SY·RAW', 'EPROM', 'MUTANT', 'TAURUS', 'HALO', 'CHOIR'];
+function doMove(id) {
+  if (id === 'TWEAK') { S.mode = 'SEQ'; render(); toast("GO WILD · EVERY RIFF STAYS ON THE TIMELINE"); return; }
+  const drum = t => t.m === 'REPLIK8' && rmOf(t) === 'KIT' || /^HEX/.test(t.m);
+  const i = freeTrack(id === 'BEAT' ? drum : null);
+  const had = Object.keys(S.p.tracks[i].steps).length || isAlgo(S.p.tracks[i]);
+  selectTrack(i);
+  if (id === 'BEAT') {
+    chooseMachine('REPLIK8');
+    chooseKit(Math.random() < 0.5 ? 'CLASSIC' : 'WARPED');
+    tr().steps = {}; if (tr().algo) tr().algo.on = 0; pushSeq(i);
+    S.mode = 'SEQ'; render();
+    toast('TRACK ' + (i + 1) + ' · TAP THE GRID, KICK ON 1');
+  } else if (id === 'MELODY') {
+    const m = SYNTHS[Math.floor(Math.random() * SYNTHS.length)];
+    chooseMachine(m);
+    const L = presetsOf(m); if (L.length) choosePreset(L[Math.floor(Math.random() * L.length)]);
+    tr().steps = {}; if (tr().algo) tr().algo.on = 0; pushSeq(i);
+    S.mode = 'KEYS'; render();
+    toast('TRACK ' + (i + 1) + ' · ' + m + ' · ● TO KEEP IT');
+  } else if (id === 'SAMPLE') {
+    S.mode = 'MACH'; render();
+    importSample();
+  }
+  if (had && id !== 'SAMPLE') setTimeout(() => toast('ITS OLD NOTES STAY IN THE TIMELINE'), 1600);
 }
 function migrate(p) {
   if (!p.samples) p.samples = {};
@@ -435,6 +507,7 @@ function buildShell() {
       h('button', { class: 'field tlb', onclick: () => toggleTimeline() }, h('small', {}, 'RIFFS'), h('b', {}, '0')),
       h('button', { class: 'field bpm' }, h('small', {}, 'BPM'), h('b', {}, '120')),
       h('button', { class: 'field keyf', onclick: scaleSheet }, h('small', {}, 'SCALE'), h('b', {}, 'A MIN')),
+      h('button', { class: 'recb', title: 'Record what you play', onclick: () => toggleRec() }, h('i')),
       h('button', { class: 'play', onclick: togglePlay }, h('i')),
     ),
     h('nav', { class: 'tracks' }),
@@ -455,6 +528,7 @@ function buildShell() {
 
 function render() {
   if (!S.p) return;
+  $('.recb') && $('.recb').classList.toggle('on', !!S.rec);
   $('.jam').textContent = S.p.name;
   $('.bpm b').textContent = String(Math.round(S.p.bpm));
   const sc = scaleOf(S.p.scale);
@@ -492,7 +566,7 @@ function renderTracks() {
 }
 function selectTrack(i) {
   S.sel = i; audio.send({ type: 'sel', t: i });
-  if (S.rec) audio.send({ type: 'rec', on: true, t: i });
+  if (S.rec) audio.send({ type: 'rec', on: true, t: i, q: S.quant });
   render();
 }
 function toggleMute(i) {
@@ -507,6 +581,20 @@ function renderPeers() {
   for (const p of others) el.append(h('div', { class: 'peer', style: 'background:' + (p.color || AMBER), title: p.nick }, (p.nick || '?')[0]));
 }
 
+// REC: what is played on KEYS goes into the selected track's steps (quantised to 1/16 by default: Q in KEYS). Armed
+// from anywhere: it opens KEYS and starts the transport; an ALGO track goes back to its steps to take them
+function toggleRec(on = !S.rec) {
+  S.rec = on;
+  if (on) {
+    const t = tr();
+    if (isAlgo(t)) { t.algo.on = 0; pushSeq(S.sel); touched(S.sel); popValue('REC', 'STEPS, NOT ALGO'); }
+    if (S.mode !== 'KEYS') S.mode = 'KEYS';
+    if (!S.playing) togglePlay();
+  }
+  audio.send({ type: 'rec', on: S.rec, t: S.sel, q: S.quant });
+  $('.recb') && $('.recb').classList.toggle('on', S.rec);
+  render();
+}
 function togglePlay() {
   S.playing = !S.playing;
   audio.send({ type: 'play', on: S.playing });
@@ -961,8 +1049,10 @@ function renderKeys(m) {
   const rowStep = Math.max(2, Math.round(n * 5 / 12));
   const off = S.keysOff[S.sel] ?? 0;
   const sub = h('div', { class: 'sub' },
-    h('button', { class: 'key' + (S.rec ? ' live' : ''), onclick: () => { S.rec = !S.rec; audio.send({ type: 'rec', on: S.rec, t: S.sel }); if (S.rec && !S.playing) togglePlay(); renderMain(); } }, S.rec ? '● REC' : 'REC'),
-    h('span', { class: 'lab' }, kit ? 'PADS' : NOTE_NAMES[S.p.root] + ' ' + sc.name),
+    h('button', { class: 'key' + (S.rec ? ' live' : ''), onclick: () => toggleRec() }, S.rec ? '● REC' : 'REC'),
+    h('button', { class: 'key', title: 'Quantise what REC writes', onclick: () => { S.quant = S.quant === 1 ? 2 : S.quant === 2 ? 0 : 1; store.setQuant(S.quant); audio.send({ type: 'rec', on: S.rec, t: S.sel, q: S.quant }); renderMain(); } },
+      S.quant === 1 ? 'Q 1/16' : S.quant === 2 ? 'Q 1/8' : 'Q OFF'),
+    h('span', { class: 'lab' }, kit ? 'PADS' : NOTE_NAMES[S.p.root] + ' ' + sc.short),
     h('span', { class: 'sp' }),
     kit ? null : h('button', { class: 'key', onclick: () => { S.keysOff[S.sel] = off - n; renderMain(); } }, 'OCT −'),
     kit ? null : h('button', { class: 'key', onclick: () => { S.keysOff[S.sel] = off + n; renderMain(); } }, 'OCT +'),
@@ -1017,7 +1107,7 @@ function keysPointer(grid, kit) {
 audio.onRec(d => {
   if (!S.p) return;
   const t = S.p.tracks[d.t], M = machineOf(t.m);
-  if (d.type === 'rec') { setNote(t, d.step, d.deg, d.vel, 1, M.mono); }
+  if (d.type === 'rec') { setNote(t, d.step, d.deg, d.vel, 1, M.mono, d.off || 0); }
   else { const n = (t.steps[d.step] || []).find(x => x[0] === d.deg); if (n) n[2] = Math.min(t.len, d.len); }
   pushSeq(d.t); touched(d.t);
   if (S.mode === 'SEQ' && d.t === S.sel) paintSeq();

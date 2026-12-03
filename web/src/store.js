@@ -105,5 +105,11 @@ export function remember(id, name) {
 export const draft = id => lget('draft.' + id, null);
 export const saveDraft = (id, d) => lset('draft.' + id, d);
 export const clearDraft = id => { try { localStorage.removeItem(LK + 'draft.' + id); } catch (e) {} };
+// (0.4.0) the jams whose welcome card is not to be shown again
+export const welcomeOff = id => lget('nowelcome', []).includes(id);
+export const setWelcomeOff = id => { const L = lget('nowelcome', []); if (!L.includes(id)) { L.push(id); lset('nowelcome', L.slice(-200)); } };
+// the user's own REC quantise (1/16, 1/8, OFF)
+export const quant = () => lget('quant', 1);
+export const setQuant = q => lset('quant', q);
 export const me = () => lget('me', null);
 export const setMe = m => lset('me', m);
