@@ -31,6 +31,7 @@
 #include "Polyphase.h"
 #include "Limiter.h"
 #include "kv_fx.h"
+#include "kv_mod.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -825,12 +826,149 @@ struct KTrack
     // (0.7.0) the FX chain (kv_fx.cpp), its settings; the note it plays (WARP's oscillator, BITS' clock); a track
     // heard only through another's WARP fades out (eatG)
     TrackFx* fx = nullptr; float fxp[FX_N]; float lastMidi = 48.0f, eatG = 1.0f;
+    float lastVel = 0.8f, gateLeft = 0.0f;           // (0.9.0) the last note's velocity, its gate (samples left)
     // (0.7.0) SPREAD (MIFM1's): its highs' filters, its delay and two all-passes, the knob glided, running
     float spH1[2], spH2[2]; float spLine[832], spAp1[200], spAp2[264]; int spAt[3]; float spS = 0.0f; int spRun = 0;
 };
 KTrack T[NT];
 float dryMid[NT][CH];                // (0.7.0) the machines as they sounded before their strips: WARP's modulators
 double songPos16 = 0.0;              // (0.7.0) where the song is, in 16ths (the worklet's clock, each chunk)
+
+// ============================================================================ (0.9.0) MOD
+// Every setting a route can land on has a base (what the page, a p-lock set) and, while routed, a value modulated
+// from it each chunk; a route that goes away leaves its setting back at its base
+float ipB[NT][sk::NUM_PARAMS], kpB[NT][KP], stB[NT][S_COUNT], fxB[NT][FX_N], gB[G_COUNT];
+struct TrackMod
+{
+    ModState st[MOD_N]; int ty[MOD_N];
+    float mdB[MOD_N][MOD_KEYS], mdL[MOD_N][MOD_KEYS];       // the modulators' own settings (8), AMT (9): base, live
+    ModRoute r[MOD_N][MOD_ROUTES];
+    float val[MOD_N]; int uni[MOD_N];
+    int list[MOD_N * MOD_ROUTES], count = 0;                // the settings routed last chunk
+};
+TrackMod TM[NT];
+float masterPrev[CH];                // the master as it sounded the last chunk (FOLLOW's MASTER)
+double modPos16 = 0.0; int modWasPlaying = 0;
+inline bool liveOfOk (int sp, int k) { return sp >= MS_IP && sp <= MS_MD && k >= 0; }
+inline float* liveOf (int t, int code)
+{
+    const int sp = code >> 10, k = code & 1023;
+    switch (sp)
+    {
+        case MS_IP: return k < sk::NUM_PARAMS ? &E.tr[t].p[k] : nullptr;
+        case MS_KP: return k < KP ? &T[t].kp[k] : nullptr;
+        case MS_ST: return k < S_COUNT ? &T[t].st[k] : nullptr;
+        case MS_FX: return k < FX_N ? &T[t].fxp[k] : nullptr;
+        case MS_G:  return k < G_COUNT ? &G[k] : nullptr;
+        case MS_MD: return (k >> 4) < MOD_N && (k & 15) < MOD_KEYS ? &TM[t].mdL[k >> 4][k & 15] : nullptr;
+        default: return nullptr;
+    }
+}
+inline float baseOf (int t, int code)
+{
+    const int sp = code >> 10, k = code & 1023;
+    switch (sp)
+    {
+        case MS_IP: return ipB[t][k];
+        case MS_KP: return kpB[t][k];
+        case MS_ST: return stB[t][k];
+        case MS_FX: return fxB[t][k];
+        case MS_G:  return gB[k];
+        case MS_MD: return TM[t].mdB[k >> 4][k & 15];
+        default: return 0.0f;
+    }
+}
+// what a route may move: not a track's MUTE, nor the tempo and the swing
+inline bool modable (int code) { const int sp = code >> 10, k = code & 1023; return liveOfOk (sp, k) && ! (sp == MS_ST && k == S_MUTE) && ! (sp == MS_G && k <= G_SWING); }
+inline bool routed (int t, int code) { for (int i = 0; i < TM[t].count; ++i) if (TM[t].list[i] == code) return true; return false; }
+// a setting set from outside: its base, and its value too unless a route moves it (then the next chunk does)
+inline void setBase (int t, int code, float v)
+{
+    const int sp = code >> 10, k = code & 1023;
+    switch (sp)
+    {
+        case MS_IP: ipB[t][k] = v; break;
+        case MS_KP: kpB[t][k] = v; break;
+        case MS_ST: stB[t][k] = v; break;
+        case MS_FX: fxB[t][k] = v; break;
+        case MS_G:  gB[k] = v; break;
+        case MS_MD: TM[t].mdB[k >> 4][k & 15] = v; break;
+        default: return;
+    }
+    bool any = false;
+    if (sp == MS_G) { for (int q = 0; q < NT && ! any; ++q) any = routed (q, code); }
+    else any = routed (t, code);
+    if (! any) { float* p = liveOf (t, code); if (p) *p = v; }
+}
+// each chunk: the modulators' values (from the song's place, the notes, the last chunk's sound), then every setting
+// a route lands on at its base plus what the routes give it (a route's depth from -1 to 1: the whole of the setting's
+// range; BI takes the modulator from -1 to 1, UNI from 0 to 1)
+void modChunk (int n)
+{
+    const float spb = 60.0f / std::fmax (G[G_BPM], 20.0f) * SR * 0.25f;
+    if (playing) modPos16 = songPos16; else modPos16 += (double) n / (double) spb;    // (stopped: on at the tempo)
+    int hits[NT], gate[NT]; float vel[NT];
+    for (int t = 0; t < NT; ++t)
+    {
+        KTrack& k = T[t];
+        if (k.gateLeft > 0.0f) k.gateLeft -= (float) n;
+        hits[t] = k.hits; vel[t] = k.lastVel; gate[t] = k.gateLeft > 0.0f;
+    }
+    ModCtx c;
+    c.pos16 = modPos16; c.spb = spb; c.sr = SR; c.n = n; c.hits = hits; c.vel = vel; c.gate = gate;
+    for (int t = 0; t < NT; ++t) c.audio[t] = dryMid[t];
+    c.audio[8] = masterPrev;
+    for (int t = 0; t < NT; ++t)
+    {
+        TrackMod& M = TM[t];
+        // which modulators matter: one with a route (or one another's route reads)
+        int codes[MOD_N * MOD_ROUTES]; float sums[MOD_N * MOD_ROUTES]; int cnt = 0;
+        c.t = t;
+        for (int m = 0; m < MOD_N; ++m)
+        {
+            bool used = false;
+            for (int r = 0; r < MOD_ROUTES; ++r) if (M.r[m][r].dest && std::fabs (M.r[m][r].depth) > 1e-4f) used = true;
+            if (! used && M.ty[m] != MT_FOLLOW && M.ty[m] != MT_ENV) { M.val[m] = 0.0f; continue; }
+            M.val[m] = modTick (M.st[m], M.ty[m], M.mdL[m], c, M.uni[m]);
+            if (! used) continue;
+            const float v = M.val[m], amt = M.mdL[m][MK_AMT];
+            for (int r = 0; r < MOD_ROUTES; ++r)
+            {
+                const ModRoute& R = M.r[m][r];
+                if (! R.dest || std::fabs (R.depth) <= 1e-4f || ! modable (R.dest)) continue;
+                const float x = R.uni ? (M.uni[m] ? v : 0.5f * (v + 1.0f)) : (M.uni[m] ? 2.0f * v - 1.0f : v);
+                const float add = x * R.depth * amt;
+                int j = 0; while (j < cnt && codes[j] != R.dest) ++j;
+                if (j == cnt) { codes[cnt] = R.dest; sums[cnt] = 0.0f; ++cnt; }
+                sums[j] += add;
+            }
+        }
+        // the settings no longer routed: back to their bases
+        for (int i = 0; i < M.count; ++i)
+        {
+            const int code = M.list[i];
+            bool still = false; for (int j = 0; j < cnt; ++j) if (codes[j] == code) still = true;
+            if (! still) { float* p = liveOf (t, code); if (p) *p = baseOf (t, code); }
+        }
+        for (int j = 0; j < cnt; ++j) { float* p = liveOf (t, codes[j]); if (p) *p = clampf (baseOf (t, codes[j]) + sums[j], 0.0f, 1.0f); M.list[j] = codes[j]; }
+        M.count = cnt;
+    }
+}
+void modDefaults (TrackMod& M)
+{
+    for (int m = 0; m < MOD_N; ++m)
+    {
+        M.st[m] = ModState(); M.ty[m] = m < 2 ? MT_WAVE : MT_FOLLOW; M.val[m] = 0.0f; M.uni[m] = 0;
+        for (int k = 0; k < MOD_KEYS; ++k) M.mdB[m][k] = 0.0f;
+        float* d = M.mdB[m];
+        if (m < 2) { d[0] = (m == 0 ? 7.5f : 9.5f) / 13.0f; d[1] = 0.5f / 64.0f; d[5] = 0.5f / 3.0f; }        // WAVE: SINE, 1 BAR / 4 BARS
+        else { d[0] = 0.05f; d[1] = 0.35f; d[2] = 0.5f; d[4] = 0.3f; d[5] = 0.45f; }                         // FOLLOW: SELF
+        d[MK_TYPE] = ((float) M.ty[m] + 0.5f) / 4.0f; d[MK_AMT] = 1.0f;
+        for (int k = 0; k < MOD_KEYS; ++k) M.mdL[m][k] = M.mdB[m][k];
+        for (int r = 0; r < MOD_ROUTES; ++r) M.r[m][r] = ModRoute();
+    }
+    M.count = 0;
+}
 float busL[CH], busR[CH], dlyIn[CH * 2], revInL[CH], revInR[CH];
 float outL[4096], outR[4096];
 
@@ -953,6 +1091,8 @@ void setMachine (int t, int km)
     k.machine = km;
     if (isImp (km)) tk.p[sk::P_MACH] = sk::machineVal (impMachine (km));
     if (km == KM_TAURUS) { taurus_reset (t); float d[8]; taurus_defaults (d); for (int i = 0; i < 8; ++i) k.kp[i] = d[i]; }
+    for (int i = 0; i < KP; ++i) kpB[t][i] = k.kp[i];
+    ipB[t][sk::P_MACH] = tk.p[sk::P_MACH];
 }
 
 // ---- SY·RAW's and the HEX kit's filter: IMPAKT's track filter (the MS-20 model) and its envelope (FENV, from the
@@ -1136,6 +1276,7 @@ void noteOn (int t, int midi, float vel, float holdSec, int pad)
         if (qm && qm != 0xFFFu) midi = (int) std::lround ((float) midi + sk::qPitch (0.0f, mtof ((float) midi), qm));
     }
     k.lastMidi = (float) midi;
+    k.lastVel = vel; k.gateLeft = std::fmax (holdSec, 0.005f) * SR;
     if (k.machine == KM_TAURUS)
     {
         taurus_set (t, (float) midi, k.kp);
@@ -1160,6 +1301,7 @@ void noteOff (int t, int midi)
 {
     if (t < 0 || t >= NT) return;
     KTrack& k = T[t];
+    k.gateLeft = 0.0f;
     if (k.machine == KM_TAURUS) { if (k.tGate && k.tHeld && k.tNote == midi) { taurus_gate (t, 0); k.tGate = 0; k.tHeld = 0; } return; }
     if (k.machine == KM_MUTANT) { muRelease (k.mu, midi); return; }
     if (k.machine == KM_REPLIK) { rkRelease (k.rk, midi); grRelease (k.gr, midi); return; }
@@ -1277,6 +1419,7 @@ void sendsAndMaster (int n, float* L, float* R)
 
 void renderChunk (int n, float* L, float* R)
 {
+    modChunk (n);
     for (int i = 0; i < n; ++i) { L[i] = R[i] = 0.0f; dlyIn[2 * i] = dlyIn[2 * i + 1] = 0.0f; revInL[i] = revInR[i] = 0.0f; }
     E.running = playing; E.bpm = G[G_BPM];
     const int qs = (int) clampf (G[G_QSRC] * 9.0f, 0.0f, 8.0f) - 1;
@@ -1429,6 +1572,7 @@ void renderChunk (int n, float* L, float* R)
     }
     (void) mixPre;
     sendsAndMaster (n, L, R);
+    for (int i = 0; i < n; ++i) masterPrev[i] = 0.5f * (L[i] + R[i]);
     E.now += (double) n;
     nowS += (double) n;
 }
@@ -1483,6 +1627,15 @@ void init (float sr)
         k.lastMidi = 48.0f; k.eatG = 1.0f; k.spRun = 0; k.spS = 0.0f;
     }
     taurus_init();
+    for (int t = 0; t < NT; ++t)
+    {
+        for (int p = 0; p < sk::NUM_PARAMS; ++p) ipB[t][p] = E.tr[t].p[p];
+        for (int i = 0; i < KP; ++i) kpB[t][i] = T[t].kp[i];
+        for (int i = 0; i < S_COUNT; ++i) stB[t][i] = T[t].st[i];
+        for (int i = 0; i < FX_N; ++i) fxB[t][i] = T[t].fxp[i];
+        modDefaults (TM[t]);
+    }
+    std::memset (masterPrev, 0, sizeof (masterPrev)); modPos16 = 0.0;
     // the sends, the master
     if (! dlL) { dlL = (float*) std::calloc (DL_LEN, sizeof (float)); dlR = (float*) std::calloc (DL_LEN, sizeof (float)); }
     dlLp[0] = dlLp[1] = dlHp[0] = dlHp[1] = 0.0f;
@@ -1507,6 +1660,7 @@ void init (float sr)
     G[G_LON] = 1.0f; G[G_LCEIL] = 0.975f; G[G_LREL] = 0.4f; G[G_LDRV] = 0.0f;
     G[G_VOL] = 0.82f; G[G_QSRC] = 0.0f;
     G[G_RPRE] = 0.15f; G[G_RTONE] = 0.5f; G[G_RSHIM] = 0.0f;
+    for (int g = 0; g < G_COUNT; ++g) gB[g] = G[g];
 }
 
 } // namespace kv
@@ -1529,15 +1683,56 @@ EXPORT(kv_process)     void   kv_process (int n)
 EXPORT(kv_out_l)       float* kv_out_l()                            { return kv::outL; }
 EXPORT(kv_out_r)       float* kv_out_r()                            { return kv::outR; }
 EXPORT(kv_set_machine) void   kv_set_machine (int t, int m)          { if (t >= 0 && t < kv::NT) kv::setMachine (t, m); }
-EXPORT(kv_set_ip)      void   kv_set_ip (int t, int p, float v)      { if (t >= 0 && t < kv::NT && p >= 0 && p < sk::NUM_PARAMS) kv::E.tr[t].p[p] = kv::clampf (v, 0.0f, 1.0f); }
+EXPORT(kv_set_ip)      void   kv_set_ip (int t, int p, float v)      { if (t >= 0 && t < kv::NT && p >= 0 && p < sk::NUM_PARAMS) kv::setBase (t, kv::MS_IP * 1024 + p, kv::clampf (v, 0.0f, 1.0f)); }
 EXPORT(kv_get_ip)      float  kv_get_ip (int t, int p)               { return (t >= 0 && t < kv::NT && p >= 0 && p < sk::NUM_PARAMS) ? kv::E.tr[t].p[p] : 0.0f; }
-EXPORT(kv_set_kp)      void   kv_set_kp (int t, int k, float v)      { if (t >= 0 && t < kv::NT && k >= 0 && k < kv::KP) kv::T[t].kp[k] = kv::clampf (v, 0.0f, 1.0f); }
-EXPORT(kv_set_st)      void   kv_set_st (int t, int s, float v)      { if (t >= 0 && t < kv::NT && s >= 0 && s < kv::S_COUNT) kv::T[t].st[s] = kv::clampf (v, 0.0f, 1.0f); }
-EXPORT(kv_set_fx)      void   kv_set_fx (int t, int k, float v)      { if (t >= 0 && t < kv::NT && k >= 0 && k < kv::FX_N) kv::T[t].fxp[k] = kv::clampf (v, 0.0f, 1.0f); }
+EXPORT(kv_set_kp)      void   kv_set_kp (int t, int k, float v)      { if (t >= 0 && t < kv::NT && k >= 0 && k < kv::KP) kv::setBase (t, kv::MS_KP * 1024 + k, kv::clampf (v, 0.0f, 1.0f)); }
+EXPORT(kv_set_st)      void   kv_set_st (int t, int s, float v)      { if (t >= 0 && t < kv::NT && s >= 0 && s < kv::S_COUNT) kv::setBase (t, kv::MS_ST * 1024 + s, kv::clampf (v, 0.0f, 1.0f)); }
+EXPORT(kv_set_fx)      void   kv_set_fx (int t, int k, float v)      { if (t >= 0 && t < kv::NT && k >= 0 && k < kv::FX_N) kv::setBase (t, kv::MS_FX * 1024 + k, kv::clampf (v, 0.0f, 1.0f)); }
+// (0.9.0) MOD: a modulator's key (m * 16 + slot: its 8 settings, TYPE 8, AMT 9), a route (its setting, depth, UNI),
+// what they play (for the screen: each one's value, then whether it is 0..1)
+EXPORT(kv_set_md)      void   kv_set_md (int t, int key, float v)
+{
+    if (t < 0 || t >= kv::NT || key < 0 || (key >> 4) >= kv::MOD_N) return;
+    const int m = key >> 4, k = key & 15;
+    v = kv::clampf (v, 0.0f, 1.0f);
+    if (k == kv::MK_TYPE) { const int ty = sk::idxOf (v, kv::MT_COUNT); if (ty != kv::TM[t].ty[m]) { kv::TM[t].ty[m] = ty; kv::TM[t].st[m] = kv::ModState(); } }
+    kv::setBase (t, kv::MS_MD * 1024 + key, v);
+}
+EXPORT(kv_mod_route)   void   kv_mod_route (int t, int m, int r, int dest, float depth, int uni)
+{
+    if (t < 0 || t >= kv::NT || m < 0 || m >= kv::MOD_N || r < 0 || r >= kv::MOD_ROUTES) return;
+    kv::ModRoute& R = kv::TM[t].r[m][r];
+    R.dest = dest; R.depth = kv::clampf (depth, -1.0f, 1.0f); R.uni = uni ? 1 : 0;
+}
+// the settings the track's routes move, as they are now: [count, code, value, code, value, ...]
+static float MODLIVE[1 + 2 * kv::MOD_N * kv::MOD_ROUTES];
+EXPORT(kv_mod_live)    const float* kv_mod_live (int t)
+{
+    MODLIVE[0] = 0.0f;
+    if (t < 0 || t >= kv::NT) return MODLIVE;
+    const kv::TrackMod& M = kv::TM[t];
+    for (int i = 0; i < M.count; ++i) { const float* p = kv::liveOf (t, M.list[i]); MODLIVE[1 + 2 * i] = (float) M.list[i]; MODLIVE[2 + 2 * i] = p ? *p : 0.0f; }
+    MODLIVE[0] = (float) M.count;
+    return MODLIVE;
+}
+static float MODINFO[8];
+EXPORT(kv_mod_info)    const float* kv_mod_info (int t)
+{
+    if (t < 0 || t >= kv::NT) return MODINFO;
+    for (int m = 0; m < kv::MOD_N; ++m)
+    {
+        kv::ModState& st = kv::TM[t].st[m];
+        const int ty = kv::TM[t].ty[m];
+        MODINFO[m] = (ty == kv::MT_ENV || ty == kv::MT_FOLLOW) ? st.pkVal : kv::TM[t].val[m];
+        if (ty == kv::MT_ENV || ty == kv::MT_FOLLOW) st.pkVal = kv::TM[t].val[m];
+        MODINFO[4 + m] = (float) kv::TM[t].uni[m];
+    }
+    return MODINFO;
+}
 EXPORT(kv_set_pos)     void   kv_set_pos (double p)                  { kv::songPos16 = p; }
 static float FXINFO[8];
 EXPORT(kv_fx_info)     const float* kv_fx_info (int t)               { if (t >= 0 && t < kv::NT) kv::fxInfo (kv::T[t].fx, FXINFO); return FXINFO; }
-EXPORT(kv_set_g)       void   kv_set_g (int g, float v)              { if (g >= 0 && g < kv::G_COUNT) kv::G[g] = g == kv::G_BPM ? kv::clampf (v, 30.0f, 300.0f) : kv::clampf (v, 0.0f, 1.0f); }
+EXPORT(kv_set_g)       void   kv_set_g (int g, float v)              { if (g < 0 || g >= kv::G_COUNT) return; if (g == kv::G_BPM) { kv::G[g] = kv::gB[g] = kv::clampf (v, 30.0f, 300.0f); return; } kv::setBase (0, kv::MS_G * 1024 + g, kv::clampf (v, 0.0f, 1.0f)); }
 EXPORT(kv_set_scale)   void   kv_set_scale (int mask)                { kv::E.scaleMask = (unsigned) mask & 0xFFFu; if (! kv::E.scaleMask) kv::E.scaleMask = 0xFFFu; }
 EXPORT(kv_set_slot)    void   kv_set_slot (int t, int pad, int s)    { if (t >= 0 && t < kv::NT && pad >= 0 && pad < kv::KIT_PADS) kv::T[t].rk.slots[pad] = s; }
 EXPORT(kv_note_on)     void   kv_note_on (int t, int midi, float vel, float holdSec, int pad) { kv::noteOn (t, midi, vel, holdSec, pad); }

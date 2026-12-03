@@ -1,7 +1,7 @@
 // KOLLEKTIV — a jam's state (what a version stores): its tempo and scale, the master, eight tracks (a machine, its
 // settings, its strip, its steps, who touched it last), the samples it uses. Plain JSON.
 import { MACHINES, machineOf, machineDefaults, STRIP_DEFAULT, G_DEFAULT, G, KITS, scaleOf, scaleMask, MACHINE_INDEX, FX_DEFAULT,
-  IMPAKT_PRESETS, OWN_PRESETS } from './defs.js';
+  IMPAKT_PRESETS, OWN_PRESETS, modDefault } from './defs.js';
 import { ALGO_DEFAULT, decode as algoDecode, roleOf } from './algo.js';
 
 export const NT = 8;
@@ -52,7 +52,7 @@ function seqPats(s, t) {
 
 export function newTrack(mid, preset) {
   const d = machineDefaults(mid);
-  const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), fx: FX_DEFAULT.slice(), oct: 0, len: 16, steps: {}, locks: {}, smp: [], by: null, c: null, algo: null };
+  const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), fx: FX_DEFAULT.slice(), mods: modDefault(), oct: 0, len: 16, steps: {}, locks: {}, smp: [], by: null, c: null, algo: null };
   if (mid === 'REPLIK8') { t.smp = KITS.CLASSIC.map(p => 'kit:' + p.file); t.kit = 'CLASSIC'; t.kp[15] = 1; t.rm = 'KIT'; }
   if (preset) applyPreset(t, preset);
   return t;
@@ -144,6 +144,12 @@ export function trackBulk(s, i) {
   t.kp.forEach((v, k) => L.push(['kp', i, k, v]));
   t.st.forEach((v, k) => L.push(['st', i, k, v]));
   (t.fx || FX_DEFAULT).forEach((v, k) => L.push(['fx', i, k, v]));
+  // (0.9.0) the modulators: their keys (TYPE first: a new type starts its state), then their routes
+  (t.mods || modDefault()).forEach((M, m) => {
+    L.push(['md', i, m * 16 + 8, M.s[8]]);
+    M.s.forEach((v, k) => { if (k !== 8 && k < 10) L.push(['md', i, m * 16 + k, v]); });
+    for (let r = 0; r < 4; r++) { const R = M.r[r]; L.push(['mr', i, m * 4 + r, R ? [R.d, R.a, R.u ? 1 : 0] : [0, 0, 0]]); }
+  });
   return L;
 }
 export function globalBulk(s) { return s.g.map((v, k) => ['g', 0, k, k === 0 ? s.bpm : v]); }

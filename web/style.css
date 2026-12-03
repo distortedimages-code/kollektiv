@@ -231,8 +231,8 @@ input { font: inherit; }
 .meters i.gr { background: var(--red); }
 
 /* ---- the modes */
-.modes { display: grid; grid-template-columns: repeat(6, 1fr) 1.2fr; gap: 4px; padding: 6px 8px 8px; border-top: 2px solid var(--frame); background: #000; flex: none; }
-.mode { height: 44px; border: 2px solid var(--frame); font: 700 10px var(--silk); letter-spacing: 0.5px; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
+.modes { display: grid; grid-template-columns: repeat(7, 1fr) 1.15fr; gap: 4px; padding: 6px 8px 8px; border-top: 2px solid var(--frame); background: #000; flex: none; }
+.mode { height: 44px; border: 2px solid var(--frame); font: 700 9px var(--silk); letter-spacing: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
 .mode svg { width: 18px; height: 18px; display: block; }
 .mode.on { background: var(--white); color: #000; border-color: var(--white); }
 .send { height: 44px; background: var(--amber); color: #000; font: 700 13px var(--silk); letter-spacing: 1px; box-shadow: 3px 3px 0 var(--red);
@@ -332,3 +332,26 @@ input { font: inherit; }
 .key.clearpat { width: 100%; min-height: 46px; background: #1a0503; color: var(--red); border: 2px solid var(--red); font-size: 13px; letter-spacing: 2px; }
 .key.clearpat.armed { background: var(--red); color: #000; animation: blink .5s steps(1) infinite; }
 .pats .plh { font: 15px var(--vt); color: var(--grey); text-align: center; margin: 0; }
+/* (0.9.0) MOD: the modulators' keys, MAP, the scope, the routes */
+.key.modk i { font-style: normal; color: var(--mc); margin-right: 3px; font-size: 10px; }
+.key.modk.on { background: var(--mc); border-color: var(--mc); color: #000; }
+.key.modk.on i { color: #000; }
+.key.mapk { border-color: var(--mc); color: var(--mc); }
+.key.mapk.on { background: var(--mc); color: #000; animation: blink 1s steps(1) infinite; }
+.mapbar { display: flex; align-items: center; gap: 8px; padding: 4px 6px; margin-bottom: 6px; border: 2px solid var(--mc); background: #120900; flex: none; }
+.mapbar b { font: 700 11px var(--silk); color: var(--mc); letter-spacing: 1px; white-space: nowrap; }
+.mapbar span { flex: 1; font: 15px var(--vt); color: var(--grey); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mapbar .key { min-height: 28px; padding: 0 8px; font-size: 10px; }
+.mscope { flex: 0 0 64px; border: 2px solid var(--frame); background: #000; position: relative; margin-bottom: 6px; }
+.mscope canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.routes { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 6px 0; }
+.routes .plh { font: 15px var(--vt); color: var(--grey); text-align: center; margin: 4px 0; }
+.route { display: flex; align-items: center; gap: 4px; }
+.route .rn { flex: 0 0 34%; min-width: 0; font: 17px var(--vt); color: var(--white); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1; }
+.route .rn small { display: block; font: 700 7px var(--silk); color: #8a7440; letter-spacing: 1px; }
+.route .key { min-height: 30px; padding: 0 7px; font-size: 10px; }
+.rbar { position: relative; flex: 1; height: 30px; border: 2px solid var(--frame); background: #050505; touch-action: none; }
+.rbar::before { content: ''; position: absolute; left: 50%; top: 2px; bottom: 2px; width: 1px; background: #3a3a3a; }
+.rbar i { position: absolute; top: 3px; bottom: 3px; background: var(--mc); opacity: .85; }
+.rbar b { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); font: 17px var(--vt); color: var(--white); text-shadow: 0 0 3px #000; }
+.knob.modded { border-color: #5a4300; }

@@ -69,6 +69,7 @@ class Kollektiv extends AudioWorkletProcessor {
         for (let t = 0; t < 8; t++) this.replan(t);
         break;
       case 'track': this.tracks[d.t] = d.track; this.replan(d.t); break;
+      case 'route': x.kv_mod_route(d.t, d.m, d.r, d.d | 0, d.a, d.u ? 1 : 0); break;     // (0.9.0) a modulator's route
       case 'chain': {
         const c = d.chain && d.chain.length ? d.chain.slice() : [d.pat | 0];
         if (d.now || !this.playing) {
@@ -91,6 +92,7 @@ class Kollektiv extends AudioWorkletProcessor {
         for (const [src, t, key, v] of d.list) {
           if (src === 'ip' || src === 'kp' || src === 'st' || src === 'fx') { this.base[t].set(src + ':' + key, v); this.active[t].delete(src + ':' + key); }
           if (src === 'ip') x.kv_set_ip(t, key, v); else if (src === 'kp') x.kv_set_kp(t, key, v); else if (src === 'fx') x.kv_set_fx(t, key, v);
+          else if (src === 'md') x.kv_set_md(t, key, v); else if (src === 'mr') x.kv_mod_route(t, key >> 2, key & 3, v[0] | 0, v[1], v[2] | 0);
           else if (src === 'st') x.kv_set_st(t, key, v); else if (src === 'g') x.kv_set_g(key, v);
           else if (src === 'm') x.kv_set_machine(t, v); else if (src === 'slot') x.kv_set_slot(t, key, v);
         }
@@ -152,7 +154,7 @@ class Kollektiv extends AudioWorkletProcessor {
   set(t, src, key, v) {
     const x = this.x;
     if (src === 'ip') x.kv_set_ip(t, key, v); else if (src === 'kp') x.kv_set_kp(t, key, v); else if (src === 'st') x.kv_set_st(t, key, v);
-    else if (src === 'fx') x.kv_set_fx(t, key, v);
+    else if (src === 'fx') x.kv_set_fx(t, key, v); else if (src === 'md') x.kv_set_md(t, key, v);
   }
   // a note's locks: what the last note locked and this one does not goes back to the page's value, then this one's
   locks(t, list) {
@@ -359,10 +361,12 @@ class Kollektiv extends AudioWorkletProcessor {
       const ip = new Float32Array(mem, x.kv_imp_info(this.sel), 340).slice();
       const mi = new Float32Array(mem, x.kv_master_info(), 4).slice();
       const fx = new Float32Array(mem, x.kv_fx_info(this.sel), 8).slice();
+      const mo = new Float32Array(mem, x.kv_mod_info(this.sel), 8).slice();          // (0.9.0) the modulators now
+      const ml = new Float32Array(mem, x.kv_mod_live(this.sel), 33).slice();         // what their routes move, as it is
       const sl = this.stepLen();
       this.port.postMessage({ type: 'tick', playing: this.playing, step: this.playing ? Math.max(0, this.step - 1) : -1,
         pstep: this.playing ? Math.max(0, this.step - 1 - this.patStart) : -1, pat: this.pat, ci: this.ci,
-        frac: this.playing ? ((this.pos - (this.step - 1) * sl) / sl) : 0, tr, ip, mi, fx, qm: x.kv_qmask() }, [tr.buffer, ip.buffer]);
+        frac: this.playing ? ((this.pos - (this.step - 1) * sl) / sl) : 0, tr, ip, mi, fx, mo, ml, qm: x.kv_qmask() }, [tr.buffer, ip.buffer]);
     }
     return true;
   }

@@ -2,7 +2,8 @@
 // the timeline of versions (Endlesss's riffs: each SEND is a version anyone with the link can come back to in one tap).
 import * as audio from './audio.js';
 import * as store from './store.js';
-import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, STRIP_DEFAULT, FX_PAGES, FX_DEFAULT, MASTER_PAGES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, G_DEFAULT, PEOPLE_COLORS, EP_LABELS,
+import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, STRIP_DEFAULT, FX_PAGES, FX_DEFAULT, MASTER_PAGES,
+  MOD_N, MOD_TYPES, MOD_COL, MOD_GLYPH, modKnobs, modDefault, mappable, codeOf, LFO_WAVES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, G_DEFAULT, PEOPLE_COLORS, EP_LABELS,
   ALGO_PAGES, algoFmt, RK, RK_MODES, replikPages, SYNC_BEATS, SLICE_DIVS, GRAN_DEFAULT, machineDefaults } from './defs.js';
 import * as ST from './sampletools.js';
 import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT,
@@ -31,6 +32,7 @@ const ICON = {
   KEYS: '<svg viewBox="0 0 18 18"><path fill="currentColor" d="M1 2h3v14H1zM5 2h3v14H5zM10 2h3v14h-3zM14 2h3v14h-3z"/></svg>',
   SOUND: '<svg viewBox="0 0 18 18"><path fill="currentColor" d="M3 2h2v6H3zM2 9h4v2H2zM3 12h2v4H3zM8 2h2v2H8zM7 5h4v2H7zM8 8h2v8H8zM13 2h2v9h-2zM12 12h4v2h-4zM13 15h2v1h-2z"/></svg>',
   MIX: '<svg viewBox="0 0 18 18"><path fill="currentColor" d="M2 6h3v10H2zM7 2h3v14H7zM12 9h3v7h-3z"/></svg>',
+  MOD: '<svg viewBox="0 0 18 18"><path fill="currentColor" d="M1 9h2v2H1zM3 6h2v3H3zM5 4h2v2H5zM7 6h2v3H7zM9 9h2v3H9zM11 12h2v2h-2zM13 9h2v3h-2zM15 6h2v3h-2z"/></svg>',
   FX: '<svg viewBox="0 0 18 18"><path fill="currentColor" d="M1 8h3v2H1zM4 5h2v8H4zM6 3h2v12H6zM8 7h2v4H8zM10 1h2v16h-2zM12 6h2v6h-2zM14 8h3v2h-3z"/></svg>',
 };
 
@@ -42,6 +44,7 @@ const S = {
   flash: new Array(8).fill(0), popUntil: 0, padSel: {}, newIds: new Set(), lastNoteCell: null,
   algoPage: {}, algoFx: { last: -1, at: 0, i: -1 },
   patView: false, ci: 0, pstep: -1, chainB: null, chainSeq: 1, clip: null,
+  modSel: {}, map: null, modVals: null, modLive: new Map(), modHist: [[], [], [], []],
   quant: store.quant(),
 };
 const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
@@ -249,6 +252,7 @@ function getV(k, i = S.sel) {
   if (k.src === 'kp') return t.kp[k.key] ?? 0;
   if (k.src === 'st') return t.st[k.key] ?? 0;
   if (k.src === 'fx') return (t.fx || FX_DEFAULT)[k.key] ?? 0;
+  if (k.src === 'md') return ((t.mods || modDefault())[k.key >> 4].s[k.key & 15]) ?? 0;
   if (k.src === 'g') return S.p.g[k.key] ?? 0;
   if (k.src === 'tr' && k.key === 'oct') return (t.oct + 3) / 6;
   if (k.src === 'al') return (t.algo && t.algo[k.key]) ?? 0;
@@ -261,6 +265,19 @@ function setV(k, v, i = S.sel) {
   const t = S.p.tracks[i];
   if (k.src === 'ip') t.ip[k.key] = v; else if (k.src === 'kp') t.kp[k.key] = v; else if (k.src === 'st') t.st[k.key] = v;
   else if (k.src === 'fx') { if (!t.fx) t.fx = FX_DEFAULT.slice(); t.fx[k.key] = v; }
+  else if (k.src === 'md') {
+    if (!t.mods) t.mods = modDefault();
+    const M = t.mods[k.key >> 4], slot = k.key & 15;
+    // (a new TYPE: its settings as that type starts them, sent with it)
+    if (slot === 8 && Math.floor(v * 4) !== Math.floor(M.s[8] * 4)) {
+      const fresh = modDefault()[Math.floor(v * 4) < 2 ? 0 : 2].s, ty = Math.min(3, Math.floor(v * 4));
+      const d = ty === 1 ? [7.5 / 13, 4.5 / 9, 0, 0, Math.random(), 0, 0, 0] : ty === 2 ? [0.15, 0.45, 0, 0.35, 0.5, 0, 0.5, 0] : fresh.slice(0, 8);
+      M.s[8] = v; audio.send({ type: 'p', src: 'md', t: i, key: k.key, v });
+      d.forEach((x, j) => { M.s[j] = x; audio.send({ type: 'p', src: 'md', t: i, key: (k.key & ~15) + j, v: x }); });
+      touched(i); return;
+    }
+    M.s[slot] = v;
+  }
   else if (k.src === 'g') S.p.g[k.key] = v;
   else if (k.src === 'tr' && k.key === 'oct') { t.oct = Math.round(v * 6) - 3; pushSeq(i); touched(i); return; }
   else if (k.src === 'al') { if (t.algo) { t.algo[k.key] = v; pushSeq(i); touched(i); } return; }
@@ -451,6 +468,7 @@ function migrate(p) {
     if (!t.smp) t.smp = []; if (!t.locks) t.locks = {};
     t.st = STRIP_DEFAULT.map((d, k) => t.st && t.st[k] !== undefined ? t.st[k] : d);
     t.fx = FX_DEFAULT.map((d, k) => t.fx && t.fx[k] !== undefined ? t.fx[k] : d);      // (0.7.0)
+    if (!t.mods || t.mods.length !== MOD_N) t.mods = modDefault();                     // (0.9.0)
     if (!t.pp || t.pp.length !== NPAT) t.pp = Array.from({ length: NPAT }, (_, j) => (t.pp && t.pp[j]) || null);
   }
 }
@@ -529,7 +547,7 @@ function buildShell() {
       h('button', { class: 'scrimp', title: 'Import a sample', onclick: e => { e.stopPropagation(); importSample(); } }, h('b', {}, '+'), h('span', {}, 'SAMPLE'))),
     h('main', { class: 'main' }),
     h('footer', { class: 'modes' },
-      ...['MACH', 'SEQ', 'KEYS', 'SOUND', 'FX', 'MIX'].map(m => { const b = h('button', { class: 'mode', 'data-m': m, onclick: () => { S.mode = m; render(); } }); b.innerHTML = ICON[m] + '<span>' + m + '</span>'; return b; }),
+      ...['MACH', 'SEQ', 'KEYS', 'SOUND', 'FX', 'MOD', 'MIX'].map(m => { const b = h('button', { class: 'mode', 'data-m': m, onclick: () => { S.mode = m; render(); } }); b.innerHTML = ICON[m] + '<span>' + m + '</span>'; return b; }),
       h('button', { class: 'send', onclick: () => sendVersion() }, 'SEND', h('small', {}, 'NEW RIFF')),
     ),
     h('div', { class: 'shade', onclick: () => { toggleTimeline(false); closeSheet(); } }),
@@ -618,11 +636,13 @@ function togglePlay() {
 // ------------------------------------------------------------------------------------------------ the main area
 function renderMain() {
   const m = $('.main'); m.innerHTML = '';
+  if (S.map) m.append(mapBar());
   if (S.mode === 'MACH') return renderMach(m);
   if (S.mode === 'SEQ') return renderSeq(m);
   if (S.mode === 'KEYS') return renderKeys(m);
   if (S.mode === 'SOUND') return renderSound(m);
   if (S.mode === 'FX') return renderFx(m);
+  if (S.mode === 'MOD') return renderMod(m);
   if (S.mode === 'MIX') return renderMix(m);
 }
 
@@ -680,6 +700,7 @@ function chooseMachine(id) {
   if (first && id !== 'REPLIK8') applyPreset(nt, first);
   nt.steps = t.steps; nt.len = t.len; nt.algo = t.algo ? { ...t.algo } : null;
   if (t.fx) nt.fx = t.fx.slice();         // (0.7.0: the track's FX stay with it, whatever machine plays)
+  if (t.mods) nt.mods = t.mods.map(M => ({ s: M.s.slice(), r: M.r.filter(R => (R.d >> 10) > 2) }));   // (0.9.0: not to the old machine's knobs)
   // (a kit's pads are not notes of a scale: going to or from one, the pattern starts empty)
   if ((t.m === 'REPLIK8' && isKit(t)) !== (id === 'REPLIK8')) nt.steps = {};
   S.p.tracks[S.sel] = nt;
@@ -1333,6 +1354,110 @@ function renderFx(m) {
   m.append(sub, box);
   requestAnimationFrame(() => knobEls.forEach(k => k.draw()));
 }
+
+// ---- (0.9.0) MOD: the track's four modulators (IMPAKT's way). A modulator's key shows it; TYPE: WAVE (IMPAKT's 64
+// waves: shapes, steps, gates, grooves...), RANDOM, ENV, FOLLOW; its knobs; its routes, each a depth (from -100 to
+// +100 % of the setting's range) and BI / UNI. MAP: then any knob turned (SOUND, FX, MIX, MOD) takes a route from it,
+// as deep as it is turned; its ring shows it in the modulator's colour, the dot where it is now
+const modOf = (t, m) => (t.mods || (t.mods = modDefault()))[m];
+const modType = (t, m) => Math.min(3, Math.floor(modOf(t, m).s[8] * 4));
+function sendRoutes(i, m) {
+  const M = modOf(S.p.tracks[i], m);
+  for (let r = 0; r < 4; r++) { const R = M.r[r]; audio.send({ type: 'route', t: i, m, r, d: R ? R.d : 0, a: R ? R.a : 0, u: R && R.u ? 1 : 0 }); }
+}
+// the routes landing on a setting (code) of track t: [{ m, a, u }]
+function routesTo(t, code) {
+  const out = [];
+  (t.mods || []).forEach((M, m) => M.r.forEach(R => { if (R.d === code) out.push({ m, a: R.a, u: R.u }); }));
+  return out;
+}
+function setRoute(i, m, code, depth) {
+  const t = S.p.tracks[i], M = modOf(t, m);
+  let R = M.r.find(x => x.d === code);
+  if (!R) { if (M.r.length >= 4) { popValue('M' + (m + 1), '4 ROUTES ALREADY'); return false; } R = { d: code, a: 0, u: 0 }; M.r.push(R); }
+  R.a = Math.round(clamp(depth, -1, 1) * 100) / 100;
+  sendRoutes(i, m); touched(i);
+  return true;
+}
+function dropRoute(i, m, code) {
+  const M = modOf(S.p.tracks[i], m);
+  M.r = M.r.filter(x => x.d !== code);
+  sendRoutes(i, m); touched(i);
+}
+// a setting's name on track t, and its page: 'CUTOFF', 'TRACK'
+function destName(t, code) {
+  const sp = code >> 10;
+  if (sp === 6) { const m = (code & 1023) >> 4, k = modKnobs(m, modType(t, m), modOf(t, m).s[3] >= 0.5 || modOf(t, m).s[6] >= 0.5).find(x => x && codeOf(x) === code); return { l: k ? k.label : '?', p: 'M' + (m + 1) }; }
+  const groups = [[pagesFor(t), null], [STRIP_PAGES, null], [FX_PAGES, 'FX'], [MASTER_PAGES, 'MASTER']];
+  for (const [pages, pre] of groups) for (const pg of pages) for (const k of pg.knobs || []) if (k && mappable(k) && codeOf(k) === code) return { l: k.label, p: pre ? pre + ' ' + pg.id : pg.id };
+  return { l: '?', p: '' };
+}
+function mapBar() {
+  const m = S.map.m;
+  return h('div', { class: 'mapbar', style: '--mc:' + MOD_COL[m] }, h('b', {}, MOD_GLYPH[m] + ' MAP M' + (m + 1)), h('span', {}, 'TURN ANY KNOB: UP +, DOWN −'),
+    h('button', { class: 'key', onclick: () => { S.map = null; renderMain(); } }, 'DONE'));
+}
+let modScreen = null;
+function renderMod(m) {
+  const i = S.sel, t = tr(), mi = S.modSel[i] || 0, ty = modType(t, mi), M = modOf(t, mi);
+  const free = ty === 0 ? M.s[3] >= 0.5 : ty === 1 ? M.s[6] >= 0.5 : false;
+  const sub = h('div', { class: 'sub tight' },
+    ...[0, 1, 2, 3].map(j => h('button', { class: 'key modk' + (j === mi ? ' on' : '') + (modOf(t, j).r.length ? ' uon' : ''), style: '--mc:' + MOD_COL[j], onclick: () => { S.modSel[i] = j; if (S.map) S.map = { m: j }; renderMain(); } },
+      h('i', {}, MOD_GLYPH[j]), 'M' + (j + 1))),
+    h('span', { class: 'sp' }),
+    h('button', { class: 'key', title: 'Its type', onclick: () => { setV({ src: 'md', key: mi * 16 + 8 }, ((ty + 1) % 4 + 0.5) / 4); renderMain(); } }, MOD_TYPES[ty]),
+    h('button', { class: 'key mapk' + (S.map ? ' on' : ''), style: '--mc:' + MOD_COL[mi], onclick: () => { S.map = S.map ? null : { m: mi }; if (S.map) popValue('MAP M' + (mi + 1), 'TURN ANY KNOB'); renderMain(); } }, 'MAP'));
+  const cv = h('canvas');
+  const scope = h('div', { class: 'mscope' }, cv);
+  const box = h('div', { class: 'knobs mini' });
+  knobEls = [];
+  for (const k of modKnobs(mi, ty, free)) {
+    if (!k) { box.append(h('div', { class: 'knob empty' })); continue; }
+    const el = makeKnob(k, () => i, { done: () => { if ((k.key & 15) === 3 || (k.key & 15) === 6) renderMain(); } });
+    box.append(el.el); knobEls.push(el);
+  }
+  // its routes
+  const list = h('div', { class: 'routes' });
+  if (!M.r.length) list.append(h('p', { class: 'plh' }, 'NO ROUTE YET · TAP MAP, THEN TURN A KNOB ANYWHERE'));
+  for (const R of M.r) {
+    const nm = destName(t, R.d), fill = h('i'), val = h('b');
+    const bar = h('div', { class: 'rbar', style: '--mc:' + MOD_COL[mi] }, fill, val);
+    const paint = () => { const a = R.a; fill.style.left = (a < 0 ? 50 + a * 50 : 50) + '%'; fill.style.width = Math.abs(a) * 50 + '%'; val.textContent = (a > 0 ? '+' : a < 0 ? '−' : '') + Math.round(Math.abs(a) * 100) + '%'; };
+    paint();
+    let drag = null;
+    bar.addEventListener('pointerdown', e => { e.preventDefault(); try { bar.setPointerCapture(e.pointerId); } catch (x) {} drag = { r: bar.getBoundingClientRect() }; move(e); });
+    const move = e => { if (!drag) return; let a = ((e.clientX - drag.r.left) / drag.r.width - 0.5) * 2; if (Math.abs(a) < 0.04) a = 0; R.a = Math.round(clamp(a, -1, 1) * 100) / 100; paint(); };
+    bar.addEventListener('pointermove', move);
+    const up = () => { if (drag) { drag = null; sendRoutes(i, mi); touched(i); } };
+    bar.addEventListener('pointerup', up); bar.addEventListener('pointercancel', up);
+    const uni = h('button', { class: 'key' + (R.u ? ' on' : ''), title: 'BI: both ways · UNI: one way', onclick: () => { R.u = R.u ? 0 : 1; uni.textContent = R.u ? 'UNI' : 'BI'; uni.classList.toggle('on', !!R.u); sendRoutes(i, mi); touched(i); } }, R.u ? 'UNI' : 'BI');
+    const del = h('button', { class: 'key', onclick: () => { dropRoute(i, mi, R.d); renderMain(); } }, '✕');
+    list.append(h('div', { class: 'route' }, h('span', { class: 'rn' }, h('small', {}, nm.p), nm.l), bar, uni, del));
+  }
+  m.append(sub, scope, box, list);
+  requestAnimationFrame(() => { modScreen = new PixelScreen(cv, 2); knobEls.forEach(k => k.draw()); });
+}
+// the scope: what the modulator played lately (its wave behind, a WAVE's), in its colour
+let lfoData = null;
+function lfoWave(w) {
+  if (!lfoData) { const b = atob(LFO_WAVES.data); lfoData = new Int8Array(b.length); for (let i = 0; i < b.length; i++) lfoData[i] = (b.charCodeAt(i) << 24) >> 24; }
+  return lfoData.subarray(w * 256, w * 256 + 256);
+}
+function drawModScope() {
+  if (!modScreen || !modScreen.c.isConnected) return;
+  const P = modScreen, W = P.W, H = P.H, t = tr(), mi = S.modSel[S.sel] || 0, ty = modType(t, mi), col = MOD_COL[mi];
+  P.clear();
+  const hist = S.modHist[mi], uni = S.modVals ? S.modVals[4 + mi] > 0.5 : false;
+  const yOf = v => uni || ty >= 2 ? H - 2 - v * (H - 4) : H / 2 - v * (H / 2 - 2);
+  P.line(0, Math.round(uni || ty >= 2 ? H - 2 : H / 2), W - 1, Math.round(uni || ty >= 2 ? H - 2 : H / 2), '#241900');
+  if (ty === 0) {
+    const w = lfoWave(Math.min(63, Math.floor(modOf(t, mi).s[1] * 64))), flag = LFO_WAVES.flags[Math.min(63, Math.floor(modOf(t, mi).s[1] * 64))];
+    for (let x = 0; x < W; x++) P.dot(x, (flag & 1) ? H - 2 - w[Math.floor(x / W * 256)] / 127 * (H - 4) : H / 2 - w[Math.floor(x / W * 256)] / 127 * (H / 2 - 2), '#4a3300');
+  }
+  let py = null;
+  for (let k = 0; k < hist.length; k++) { const x = W - hist.length + k, y = yOf(hist[k]); if (py !== null) P.line(x - 1, py, x, y, col); py = y; }
+  P.text('M' + (mi + 1) + ' ' + MOD_TYPES[ty] + (ty === 0 ? ' · ' + LFO_WAVES.names[Math.min(63, Math.floor(modOf(t, mi).s[1] * 64))] : ''), 2, 2, col);
+}
 // (0.3.0) SLICER's page: the sample and its cuts, to hear and to correct. A tap hears the slice under the finger, a
 // line dragged moves its cut, a double tap cuts there, a line held long goes away. TRANSIENTS or GRID, how many, the
 // loop's length in beats (where → STEPS lays the slices)
@@ -1443,6 +1568,7 @@ function makeKnob(k, trackOf, io) {
   const nSteps = k.vals ? k.vals.length : k.steps;
   const stepOf = v => k.vals ? k.vals.reduce((b, x, j) => Math.abs(x - v) < Math.abs(k.vals[b] - v) ? j : b, 0) : Math.min(nSteps - 1, Math.floor(v * nSteps));
   const valOf = i => k.vals ? k.vals[i] : (i + 0.5) / nSteps;
+  const code = mappable(k) ? codeOf(k) : 0;
   const draw = () => {
     const r = cv.getBoundingClientRect(), key = Math.round(r.width) + 'x' + Math.round(r.height);
     if (!S2 || key !== sz) { S2 = new PixelScreen(cv, 2); sz = key; }
@@ -1468,6 +1594,21 @@ function makeKnob(k, trackOf, io) {
       S2.line(cx, cy, cx + Math.cos(a) * (R - 3), cy + Math.sin(a) * (R - 3), on);
     }
     S2.rect(cx - 1, cy - 1, 2, 2, on);
+    // (0.9.0) the routes landing on it: an arc inside, in each modulator's colour (BI: both ways, UNI: one), the dot
+    // where the modulation has it now
+    if (code && !(io && io.get)) {
+      const rts = routesTo(S.p.tracks[trackOf()], code);
+      rts.forEach((rt, q) => {
+        const Rr = R - 3 - q * 1.5, a0 = rt.u ? v : v - Math.abs(rt.a), a1 = rt.u ? v + rt.a : v + Math.abs(rt.a);
+        const lo = clamp(Math.min(a0, a1), 0, 1), hi = clamp(Math.max(a0, a1), 0, 1), M2 = Math.max(6, Math.round(Rr * 4 * (hi - lo)));
+        for (let j = 0; j <= M2; j++) { const u = lo + (hi - lo) * j / M2, a = Math.PI * 0.75 + u * Math.PI * 1.5; S2.dot(cx + Math.cos(a) * Rr, cy + Math.sin(a) * Rr, MOD_COL[rt.m]); }
+      });
+      if (rts.length && trackOf() === S.sel && S.modLive.has(code)) {
+        const lv = S.modLive.get(code), a = Math.PI * 0.75 + lv * Math.PI * 1.5;
+        S2.rect(cx + Math.cos(a) * R - 1, cy + Math.sin(a) * R - 1, 3, 3, '#fff');
+      }
+      el.classList.toggle('modded', rts.length > 0);
+    }
     const txt = fmtV(k, v, trackOf());
     val.textContent = txt; val.classList.toggle('long', txt.length > 6);
     el.classList.toggle('locked', lk);
@@ -1476,6 +1617,11 @@ function makeKnob(k, trackOf, io) {
     e.preventDefault();
     try { el.setPointerCapture(e.pointerId); } catch (x) {}
     drag = { y: e.clientY, x: e.clientX, v: get(), moved: false };
+    // (0.9.0) MAP: this knob takes a route from the modulator, as deep as it is turned (not a modulator's own knobs)
+    if (S.map && code && !(io && io.get) && !(k.src === 'md' && (k.key >> 4) === S.map.m)) {
+      const ex = routesTo(S.p.tracks[trackOf()], code).find(x => x.m === S.map.m);
+      drag.map = { a: ex ? ex.a : 0 };
+    }
     el.classList.add('act');
   });
   el.addEventListener('pointermove', e => {
@@ -1483,6 +1629,11 @@ function makeKnob(k, trackOf, io) {
     const dy = drag.y - e.clientY + (e.clientX - drag.x) * 0.6;
     if (Math.abs(dy) > 5) drag.moved = true;
     if (!drag.moved) return;
+    if (drag.map) {
+      const a = clamp(drag.map.a + dy / 160, -1, 1), mm = S.map.m;
+      if (setRoute(trackOf(), mm, code, a)) { draw(); popValue('M' + (mm + 1) + ' → ' + k.label, (a > 0 ? '+' : a < 0 ? '−' : '') + Math.round(Math.abs(a) * 100) + '%'); }
+      return;
+    }
     let v = clamp(drag.v + dy / (nSteps > 16 ? 320 : 200), 0, 1);
     if (nSteps) v = valOf(Math.min(nSteps - 1, Math.floor(v * nSteps)));
     if (Math.abs(v - get()) > 1e-4) {
@@ -1491,6 +1642,12 @@ function makeKnob(k, trackOf, io) {
     }
   });
   const up = () => {
+    if (drag && drag.map) {
+      // (a route turned back to nothing goes away)
+      const rt = routesTo(S.p.tracks[trackOf()], code).find(x => x.m === S.map.m);
+      if (rt && Math.abs(rt.a) < 0.02) { dropRoute(trackOf(), S.map.m, code); draw(); popValue('M' + (S.map.m + 1) + ' → ' + k.label, 'ROUTE GONE'); }
+      drag = null; el.classList.remove('act'); return;
+    }
     if (drag && !drag.moved && nSteps) {
       const i = (stepOf(get()) + 1) % nSteps;
       const v = valOf(i); set(v); draw(); popValue(k.label, fmtV(k, v, trackOf()));
@@ -1500,7 +1657,7 @@ function makeKnob(k, trackOf, io) {
     drag = null; el.classList.remove('act');
   };
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
-  return { el, draw };
+  return { el, draw, code };
 }
 
 // ---- MIX: the faders, the mutes, the master (DUCK, COMP, LIMIT, DELAY, REVERB)
@@ -1656,7 +1813,12 @@ function popValue(label, value) {
 // ------------------------------------------------------------------------------------------------ the frame loop
 audio.onTick(d => {
   S.tick = d;
-  S.step = d.step; S.pstep = d.pstep ?? d.step; S.playing = d.playing; S.tickAt = performance.now() - (d.frac || 0) * 15000 / (S.p ? S.p.bpm : 120);
+  S.step = d.step; S.pstep = d.pstep ?? d.step; S.playing = d.playing;
+  if (d.mo) {
+    S.modVals = d.mo;
+    for (let m = 0; m < 4; m++) { const H = S.modHist[m]; H.push(d.mo[m]); if (H.length > 160) H.shift(); }
+  }
+  if (d.ml) { S.modLive.clear(); for (let q = 0; q < d.ml[0]; q++) S.modLive.set(d.ml[1 + 2 * q] | 0, d.ml[2 + 2 * q]); } S.tickAt = performance.now() - (d.frac || 0) * 15000 / (S.p ? S.p.bpm : 120);
   for (let i = 0; i < 8; i++) {
     const hits = d.tr[i * TRI + 1];
     if (hits !== S.lastHits[i]) { S.lastHits[i] = hits; S.flash[i] = performance.now(); }
@@ -1681,6 +1843,9 @@ function frame(now) {
       if (ph !== c.classList.contains('ph')) { c.classList.toggle('ph', ph); if (ph && c.classList.contains('on')) { c.classList.remove('hit'); void c.offsetWidth; c.classList.add('hit'); } }
     }
   }
+  // (0.9.0) the knobs a modulator moves, the MOD scope
+  if (S.modLive.size && (S.mode === 'SOUND' || S.mode === 'FX' || S.mode === 'MIX' || S.mode === 'MOD')) for (const k of knobEls) if (k.code && S.modLive.has(k.code)) k.draw();
+  if (S.mode === 'MOD') drawModScope();
   // SLICER's editor (the slice that plays)
   if (S.mode === 'SOUND' && sliceEd) sliceEd.draw();
   // ALGO's ring

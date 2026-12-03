@@ -2,6 +2,7 @@
 // the project's settings. Knob values are 0..1 everywhere (as the engine keeps them).
 import { IMPAKT_PARAM as P, IMPAKT_DEFAULTS, IMPAKT_PRESETS } from './data/impakt_presets.js';
 import { KITS } from './data/kits.js';
+import { IMPAKT_LFO } from './lfo_tables.js';
 import { FMT as AFMT, PHRASES, STYLES, HARMS, GROOVES } from './algo.js';
 export { P, IMPAKT_PRESETS, KITS };
 
@@ -350,3 +351,44 @@ export const OWN_PRESETS = {
 
 // a project's colours for its people (a nickname's)
 export const PEOPLE_COLORS = ['#ffb000', '#ff3b2f', '#4fd1ff', '#b48cff', '#7dff6a', '#ff7ac8', '#ffe14d', '#ffffff'];
+
+// ------------------------------------------------------------------------------------------------ (0.9.0) MOD
+// four modulators a track (core kv_mod.cpp), after IMPAKT's: WAVE, RANDOM, ENV, FOLLOW. A modulator's keys: its eight
+// settings (0..7, their meaning its type's), TYPE (8), AMT (9); on the page as src 'md', key m * 16 + slot. Routes:
+// { d: the setting's code (space * 1024 + key: 1 ip, 2 kp, 3 st, 4 fx, 5 g, 6 md), a: depth -1..1, u: UNI }
+export const MOD_N = 4, MOD_ROUTES = 4;
+export const MOD_TYPES = ['WAVE', 'RANDOM', 'ENV', 'FOLLOW'];
+export const MOD_COL = ['#ff3b2f', '#ff8a1e', '#ffe14d', '#4fd17a'], MOD_GLYPH = ['▲', '■', '◆', '●'];
+export const MOD_SPACE = { ip: 1, kp: 2, st: 3, fx: 4, g: 5, md: 6 };
+export const LFO_WAVES = IMPAKT_LFO;
+const SYNC_LENS = ['1/16', '1/8', '3/16', '1/4', '3/8', '1/2', '3/4', '1 BAR', '2 BARS', '3 BARS', '4 BARS', '8 BARS', '16 BARS'];
+const TRK9 = ['SELF', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
+const envT = (a, b) => v => sec(a * Math.pow(b, v));
+const md = (m, slot, label, fmt = pct, more = {}) => ({ label, src: 'md', key: m * 16 + slot, fmt, ...more });
+// a modulator's knobs by its type (its clock's: the rate on the tempo, or in Hz)
+export function modKnobs(m, ty, free) {
+  const rate = md(m, 0, 'RATE', free ? v => { const h = 0.02 * Math.pow(2000, v); return h < 1 ? h.toFixed(2) + 'Hz' : h.toFixed(h < 10 ? 1 : 0) + 'Hz'; } : list(SYNC_LENS), free ? {} : st(13));
+  const amt = md(m, 9, 'AMOUNT');
+  if (ty === 0) return [rate, md(m, 1, 'SHAPE', v => LFO_WAVES.names[Math.min(63, Math.floor(v * 64))], st(64)), md(m, 2, 'PHASE', v => Math.round(v * 360) + '°'),
+    md(m, 3, 'CLOCK', list(['TEMPO', 'FREE']), st(2)), md(m, 4, 'SLEW', off(pct)), md(m, 5, 'MODE', list(['FREE', 'RETRIG', 'ONE']), st(3)), null, amt];
+  if (ty === 1) return [rate, md(m, 1, 'LENGTH', list(['FREE', '2', '3', '4', '6', '8', '12', '16', '32']), st(9)), md(m, 2, 'VARI', off(pct)), md(m, 3, 'SMOOTH', off(pct)),
+    md(m, 4, 'SEED', v => String(Math.floor(v * 999) + 1)), md(m, 5, 'DRAW ON', list(['CLOCK', 'NOTE']), st(2)), md(m, 6, 'CLOCK', list(['TEMPO', 'FREE']), st(2)), amt];
+  if (ty === 2) return [md(m, 0, 'ATTACK', envT(0.0005, 4000)), md(m, 1, 'DECAY', envT(0.005, 1600)), md(m, 2, 'SUSTAIN'), md(m, 3, 'RELEASE', envT(0.005, 1600)),
+    md(m, 4, 'CURVE', v => Math.abs(v - 0.5) < 0.03 ? 'LIN' : v > 0.5 ? 'EXP' : 'LOG', { bip: true }), md(m, 5, 'TRIGGER', list(TRK9), st(9)), md(m, 6, 'VELOCITY'), amt];
+  return [md(m, 0, 'SOURCE', list([...TRK9, 'MASTER']), st(10)), md(m, 1, 'GAIN', v => { const d = Math.round(-12 + 48 * v); return (d > 0 ? '+' : '') + d + 'dB'; }),
+    md(m, 2, 'TILT', v => v < 0.47 ? 'LOWS' : v > 0.53 ? 'HIGHS' : 'FLAT', { bip: true }), md(m, 3, 'THRESH', off(v => Math.round(-60 + 60 * v) + 'dB')),
+    md(m, 4, 'ATTACK', envT(0.0001, 3000)), md(m, 5, 'RELEASE', envT(0.005, 600)), md(m, 6, 'MODE', list(['FOLLOW', 'TRIG']), st(2)), amt];
+}
+// a fresh track's modulators: two waves (a sine on the bar, one on four bars), two followers of the track itself
+export function modDefault() {
+  return [0, 1, 2, 3].map(m => {
+    const s = new Array(16).fill(0);
+    if (m < 2) { s[0] = (m === 0 ? 7.5 : 10.5) / 13; s[1] = 0.5 / 64; s[5] = 0.5 / 3; }
+    else { s[0] = 0.05; s[1] = 0.35; s[2] = 0.5; s[4] = 0.3; s[5] = 0.45; }
+    s[8] = ((m < 2 ? 0 : 3) + 0.5) / 4; s[9] = 1;
+    return { s, r: [] };
+  });
+}
+// a knob a route can land on: a setting that slides (not a stepped one), not MUTE / IN SCALE, nor the tempo, the swing
+export const mappable = k => !!k && MOD_SPACE[k.src] && !k.steps && !k.vals && !(k.src === 'st' && (k.key === 9 || k.key === 10)) && !(k.src === 'g' && k.key <= 1) && !(k.src === 'md' && (k.key & 15) >= 8 && (k.key & 15) !== 9);
+export const codeOf = k => MOD_SPACE[k.src] * 1024 + k.key;
