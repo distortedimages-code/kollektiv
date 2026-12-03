@@ -731,14 +731,14 @@ function midiOf(t, deg) {
   return m.base + 12 * t.oct + (m.nr ? 0 : S.p.root) + degToSemi(deg, sc.iv);
 }
 function degName(t, deg) {
-  // (the HEX drums: their scale's degrees from their own pitch)
-  if (machineOf(t.m).nr) return deg === 0 ? '0' : (deg > 0 ? '+' : '−') + Math.abs(deg);
   if (isKit(t)) {
     const k = t.kit && KITS[t.kit]; if (k) return k[deg] ? k[deg].label : '';
     const key = t.smp[deg]; if (!key) return '—';
     if (key.includes('#sl=')) return 'SLICE ' + (deg + 1);
     return key.startsWith('smp:') ? ((S.p.samples[key.slice(4)] || {}).name || 'SMP') : key.split('/').pop().replace(/^\d+-|\.wav$/g, '').toUpperCase();
   }
+  // (the HEX drums, REPLIK8's sample: the scale's degrees from their own pitch)
+  if (machineOf(t.m).nr) return deg === 0 ? '0' : (deg > 0 ? '+' : '−') + Math.abs(deg);
   const m = midiOf(t, deg);
   return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
 }
