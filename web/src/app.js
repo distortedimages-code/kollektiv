@@ -407,7 +407,7 @@ function renderMach(m) {
       const on = isKit(t) ? t.smp[S.padSel[S.sel] || 0] === key : t.smp[0] === key;
       chips.append(h('button', { class: 'chip' + (on ? ' on' : ''), onclick: () => chooseSample(key) }, s.name || hash.slice(0, 6), h('i', {}, isKit(t) ? '→ PAD ' + ((S.padSel[S.sel] || 0) + 1) : 'MELODIC')));
     }
-    chips.append(h('button', { class: 'chip', onclick: importSample }, '+ IMPORT', h('i', {}, 'WAV MP3 M4A')));
+    chips.append(h('button', { class: 'chip', onclick: importSample }, '+ IMPORT', h('i', {}, 'WAV AIF MP3 M4A')));
     box.append(chips);
     if (isKit(t)) box.append(h('p', { class: 'dim', style: 'font:18px var(--vt);margin:6px 0' }, 'In KEYS, tap a pad to pick it, then choose a sample to put on it.'));
   }
@@ -455,8 +455,17 @@ function chooseSample(key) {
   pushTrack(S.sel); touched(S.sel); renderMain(); audition();
 }
 async function importSample() {
-  const inp = h('input', { type: 'file', accept: 'audio/*' });
+  // (iOS's picker greys out audio files whose type it does not tie to audio/* (WAV and AIFF from Files, iCloud): there
+  // it takes any file, and the decoder says whether it is sound. The input stays in the page until it answers: a
+  // detached one can lose its change on iOS)
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const inp = h('input', { type: 'file', style: 'position:fixed;left:-9999px;width:1px;height:1px;opacity:0' });
+  if (!ios) inp.accept = 'audio/*,.wav,.wave,.aif,.aiff,.aifc,.mp3,.m4a,.aac,.caf,.flac,.ogg,.opus';
+  document.body.append(inp);
+  const done = () => setTimeout(() => inp.remove(), 1000);
+  inp.addEventListener('cancel', done);
   inp.onchange = async () => {
+    done();
     const f = inp.files && inp.files[0]; if (!f) return;
     toast('IMPORTING ' + f.name.toUpperCase());
     try {
