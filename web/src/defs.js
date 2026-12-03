@@ -212,6 +212,28 @@ export const MACHINES = [
         k('LFO DELAY', 'kp', 21, off(v => sec(3 * v * v))), k('DRIFT', 'kp', 22, off(pct)), k('CHORUS', 'kp', 15, list(['OFF', 'I', 'II', 'I+II']), st(4))] },
     ] },
 ];
+// (0.10.0) 909·OVR: sixteen pads (core kv_909.cpp), six pages
+export const V909_PADS = ['KICK', 'SNARE', 'CLAP', 'RIM', 'CL HAT', 'OP HAT', 'RIDE', 'CRASH', 'LOW TOM', 'MID TOM', 'HI TOM', 'KICK LONG', 'SNARE TIGHT', 'PEDAL HAT', 'BELL', 'ZAP'];
+const v9 = (label, key, fmt = pct, more = {}) => k(label, 'kp', key, fmt, more);
+const v9tune = (lo, oct) => v => hz(lo * Math.pow(2, v * oct)) + 'Hz';
+MACHINES.push({ id: '909', name: '909·OVR', long: 'OVERVOLTED 909 · FM · AM FEEDBACK', base: 36, kit: true, drum: true, color: '#ff4a1c', pads: V909_PADS,
+  pages: [
+    { id: 'KICK', knobs: [v9('TUNE', 0, v9tune(30, 1.7)), v9('DECAY', 1, v => sec(0.035 * Math.pow(30, v))), v9('ATTACK', 2), v9('SWEEP', 3),
+      v9('FM', 4, off(pct)), v9('AM', 5, off(pct)), v9('DRIVE', 6, off(pct)), v9('LEVEL', 7)] },
+    { id: 'SNARE', knobs: [v9('TUNE', 8, v9tune(150, 1.3)), v9('TONE', 9), v9('SNAPPY', 10), v9('DECAY', 11), v9('FM', 12, off(pct)), v9('AM', 13, off(pct)),
+      v9('DRIVE', 14, off(pct)), v9('LEVEL', 15)] },
+    { id: 'TOMS', knobs: [v9('LOW', 16, v9tune(65, 1)), v9('MID', 17, v9tune(100, 1)), v9('HIGH', 18, v9tune(145, 1)), v9('DECAY', 19), v9('SWEEP', 20),
+      v9('FM', 21, off(pct)), v9('DRIVE', 22, off(pct)), v9('LEVEL', 23)] },
+    { id: 'METAL', knobs: [v9('CL HAT', 24), v9('OP HAT', 25), v9('METAL', 26, bip(100), { bip: true }), v9('TONE', 27), v9('BITS', 28, v => v < 0.01 ? 'CLEAN' : (8 - 5 * v).toFixed(1) + ' BIT'),
+      v9('CRASH', 29), v9('RIDE', 30), v9('LEVEL', 31)] },
+    { id: 'PERC', knobs: [v9('CLAP', 32), v9('SPREAD', 33), v9('CLAP TONE', 34), v9('RIM TUNE', 35, bip(100), { bip: true }), v9('RIM DRIVE', 36),
+      v9('ZAP PITCH', 37), v9('ZAP DECAY', 38), v9('LEVEL', 39)] },
+    { id: 'VOLT', knobs: [v9('VOLTAGE', 40, v => (9 + v * 9).toFixed(1) + 'V'), v9('FB FM', 41, off(pct)), v9('FB AM', 42, off(pct)), v9('DYNAMICS', 43),
+      v9('ACCENT', 44, off(pct)), v9('PUNCH', 45, off(pct)), v9('SATURATE', 46, off(pct)), v9('VOLUME', 47)] },
+  ] });
+export const V909_DEFAULT = [0.45, 0.5, 0.5, 0.5, 0.15, 0.1, 0.35, 0.8,  0.5, 0.5, 0.6, 0.45, 0.2, 0.15, 0.3, 0.7,
+  0.5, 0.5, 0.5, 0.5, 0.4, 0.1, 0.3, 0.7,  0.3, 0.5, 0.5, 0.5, 0.35, 0.6, 0.6, 0.6,  0.5, 0.5, 0.5, 0.5, 0.5, 0.6, 0.35, 0.7,
+  0.45, 0.15, 0.1, 0.6, 0.5, 0.4, 0.4, 0.75];
 export const machineOf = id => MACHINES.find(m => m.id === id) || MACHINES[0];
 export const MACHINE_INDEX = Object.fromEntries(MACHINES.map((m, i) => [m.id, i]));
 export const EP_LABELS = { EP_FAM, EP_NAMES };
@@ -307,11 +329,22 @@ export function machineDefaults(id) {
   if (id === 'MUTANT') return { ip: {}, kp: [0.28, 0.45, 0.2, 0.15, 0.25, 0.35, 0.45, 0.25, 0.0, 0.3] };
   if (id === 'REPLIK8') return { ip: {}, kp: [0, 0.5, 0, 0, 0, 0, 0.98, 0, 0, 1, 0.1, 0.5, 0.3, 0, 0, 0, 0, 0, 0.3, 0, 0.625, 1, 0.08, 0.35, 0, 0.6, 0.45] };
   if (id === 'JUNO') return { ip: {}, kp: OWN_PRESETS.JUNO[0].kp.slice() };
+  if (id === '909') return { ip: {}, kp: V909_DEFAULT.slice() };
   return { ip: {}, kp: [] };
 }
 
 // the sounds of KOLLEKTIV's own machines (IMPAKT's come from its factory presets)
+const v9p = o => { const a = V909_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
 export const OWN_PRESETS = {
+  // (0.10.0) 909·OVR: kp 40 VOLTAGE, 41 FB FM, 42 FB AM, 43 DYNAMICS, 44 ACCENT, 45 PUNCH, 46 SATURATE
+  '909': [
+    { name: 'OVERVOLT', kp: V909_DEFAULT.slice() },
+    { name: 'CLEAN 83', kp: v9p({ 6: 0.12, 14: 0.1, 22: 0.1, 4: 0, 5: 0, 12: 0, 13: 0, 21: 0, 40: 0.05, 41: 0, 42: 0, 45: 0.15, 46: 0.05, 28: 0.3 }) },
+    { name: 'HARD TECHNO', kp: v9p({ 0: 0.3, 1: 0.62, 3: 0.65, 6: 0.7, 2: 0.7, 28: 0.55, 24: 0.2, 40: 0.6, 45: 0.7, 46: 0.6, 43: 0.75, 44: 0.8 }) },
+    { name: 'GABBER', kp: v9p({ 0: 0.52, 1: 0.55, 3: 0.85, 4: 0.35, 5: 0.3, 6: 1, 40: 0.85, 41: 0.25, 45: 0.55, 46: 0.9, 47: 0.6 }) },
+    { name: 'MELTDOWN', kp: v9p({ 4: 0.55, 5: 0.45, 12: 0.6, 13: 0.5, 21: 0.5, 40: 0.95, 41: 0.75, 42: 0.6, 46: 0.8, 28: 0.8, 47: 0.6 }) },
+    { name: 'GHOST DYNAMICS', kp: v9p({ 43: 1, 44: 1, 45: 0.8, 40: 0.35, 41: 0.08, 42: 0.05, 11: 0.35, 10: 0.75 }) },
+  ],
   TAURUS: [
     { name: 'TAURUS ROAR', kp: [0.5 / 9, 0.35, 0.5, 0.3, 0.25, 0.78, 0.55, 0] },
     { name: 'PLUCKED BASS', kp: [1.5 / 9, 0.1, 0.5, 0.22, 0.35, 0.85, 0.3, 0] },

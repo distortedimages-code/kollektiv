@@ -49,10 +49,10 @@ const S = {
 };
 const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
 if (/[?&]local\b/.test(location.search)) window.__kv = { S, get slotOf() { return slotOf; } };   // (local tests)
-const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO' };
+const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO', '909': '909' };
 const tr = () => S.p.tracks[S.sel];
 const mach = () => machineOf(tr().m);
-const isKit = (t = tr()) => t.m === 'REPLIK8' && t.kp[15] >= 0.5;
+const isKit = (t = tr()) => (t.m === 'REPLIK8' && t.kp[15] >= 0.5) || !!machineOf(t.m).kit;   // (0.10.0: the 909's pads)
 // (0.3.0) REPLIK8's mode, and the pages a track's SOUND has
 const rmOf = (t = tr()) => t.m !== 'REPLIK8' ? null : (t.rm || (t.kp[15] >= 0.5 ? 'KIT' : 'SAMPLER'));
 const pagesFor = (t = tr()) => t.m === 'REPLIK8' ? replikPages(rmOf(t)) : machineOf(t.m).pages;
@@ -702,7 +702,7 @@ function chooseMachine(id) {
   if (t.fx) nt.fx = t.fx.slice();         // (0.7.0: the track's FX stay with it, whatever machine plays)
   if (t.mods) nt.mods = t.mods.map(M => ({ s: M.s.slice(), r: M.r.filter(R => (R.d >> 10) > 2) }));   // (0.9.0: not to the old machine's knobs)
   // (a kit's pads are not notes of a scale: going to or from one, the pattern starts empty)
-  if ((t.m === 'REPLIK8' && isKit(t)) !== (id === 'REPLIK8')) nt.steps = {};
+  if (isKit(t) !== (id === 'REPLIK8' || !!machineOf(id).kit)) nt.steps = {};
   S.p.tracks[S.sel] = nt;
   pushTrack(S.sel); touched(S.sel);
   popValue(id, machineOf(id).long.split(' · ')[0]);
@@ -856,6 +856,8 @@ function midiOf(t, deg) {
   return m.base + 12 * t.oct + (m.nr ? 0 : S.p.root) + degToSemi(deg, sc.iv);
 }
 function degName(t, deg) {
+  const pads = machineOf(t.m).pads;
+  if (pads) return pads[((deg % 16) + 16) % 16];
   if (isKit(t)) {
     const k = t.kit && KITS[t.kit]; if (k) return k[deg] ? k[deg].label : '';
     const key = t.smp[deg]; if (!key) return '—';
@@ -1322,7 +1324,7 @@ let knobEls = [];
 function renderSound(m) {
   const pages = [...pagesFor(), ...STRIP_PAGES];
   const pi = Math.min(S.soundPage[S.sel] || 0, pages.length - 1);
-  const sub = h('div', { class: 'sub' }, pages.map((p, i) => h('button', { class: 'key' + (i === pi ? ' on' : ''), onclick: () => { S.soundPage[S.sel] = i; renderMain(); } }, p.id)));
+  const sub = h('div', { class: 'sub' + (pages.length > 5 ? ' tight' : '') }, pages.map((p, i) => h('button', { class: 'key' + (i === pi ? ' on' : ''), onclick: () => { S.soundPage[S.sel] = i; renderMain(); } }, p.id)));
   if (pages[pi].custom === 'slices') return renderSlices(m, sub, pages[pi]);
   const knobs = pages[pi].knobs;
   const box = h('div', { class: 'knobs' });

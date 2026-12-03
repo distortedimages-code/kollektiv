@@ -52,7 +52,29 @@ export function drawMachine(S, mid, d, t) {
     case 'SY·RAW': return syraw(S, d, t, W, H, lvl);
     case 'HEX·BD': case 'HEX·SD': case 'HEX·TM': return hex(S, d, t, W, H, lvl, mid);
     case 'JUNO': return juno(S, d, t, W, H, lvl);
+    case '909': return v909(S, d, t, W, H, lvl);
   }
+}
+
+// (0.10.0) 909·OVR: its twelve voices as the original's row of keys, each lit as it sounds, and the supply's needle
+const V9N = ['BD', 'SD', 'LT', 'MT', 'HT', 'RIM', 'CP', 'CH', 'OH', 'CY', 'RD', 'ZAP'];
+function v909(S, d, t, W, H, lvl) {
+  const info = d.info || [], kp = (d.track && d.track.kp) || [];
+  const gw = Math.floor((W - 24) / 6), gh = Math.floor((H - 12) / 2);
+  for (let i = 0; i < 12; i++) {
+    const c = i % 6, r = Math.floor(i / 6), x = 2 + c * gw, y = 9 + r * gh, e = Math.min(1, (info[4 + i] || 0) * 2.2);
+    S.frame(x, y, gw - 2, gh - 2, e > 0.05 ? AMBER : DIM);
+    if (e > 0.02) S.rect(x + 1, y + gh - 3 - Math.round(e * (gh - 4)), gw - 4, Math.max(1, Math.round(e * (gh - 4))), e > 0.6 ? RED : AMBER);
+    S.text(V9N[i], x + (gw - 2) / 2, y + 2, e > 0.3 ? '#000' : DIM, 1, 'center');
+  }
+  // the supply: VOLTAGE's needle, the feedbacks under it
+  const vx = W - 21, v = kp[40] ?? 0.45, cy = 19;
+  for (let a = 0; a <= 16; a++) { const th = Math.PI * (1 + a / 16); S.dot(vx + 10 + Math.cos(th) * 8, cy + Math.sin(th) * 8, a / 16 <= v ? (a > 12 ? RED : AMBER) : DIMMER); }
+  const th = Math.PI * (1 + v) + Math.sin(t * 40) * 0.03 * v * lvl * 4;
+  S.line(vx + 10, cy, vx + 10 + Math.cos(th) * 7, cy + Math.sin(th) * 7, AMBER2);
+  S.text((9 + v * 9).toFixed(0) + 'V', vx + 10, cy + 2, v > 0.75 ? RED : AMBER, 1, 'center');
+  const fb = Math.max(kp[41] || 0, kp[42] || 0);
+  if (fb > 0.05) for (let i = 0; i < 8; i++) S.dot(vx + 3 + i * 2, H - 6 - Math.round(Math.abs(Math.sin(t * 9 + i * 1.3)) * fb * 4), RED);
 }
 
 // (0.2.0) SY·RAW: its two oscillators on a scope (the second detuned, or reset by the first: SYNC), the swarm's shimmer,
@@ -427,6 +449,13 @@ export function drawTile(S, mid, t, on, lvl = 0) {
     }
     case 'JUNO': {
       for (let i = 0; i < 6; i++) { const v = (Math.sin(t * 1.5 + i * 0.9) + 1) * 0.5; S.rect(cx - 12 + i * 4, cy - 6, 1, 12, DIM); S.rect(cx - 13 + i * 4, cy + 5 - Math.round(v * 10), 3, 2, i % 2 ? AMBER2 : col); }
+      break;
+    }
+    case '909': {
+      const beat = Math.floor(t * 4) % 8;
+      for (let i = 0; i < 8; i++) { const on = i === beat; S.rect(cx - 12 + i * 3, cy + 2, 2, 3, on ? (i % 4 === 0 ? RED : AMBER2) : DIM); }
+      for (let a = 0; a < 9; a++) { const th = Math.PI * (1 + a / 8); S.dot(cx + Math.cos(th) * 7, cy - 1 + Math.sin(th) * 7, col); }
+      const th = Math.PI * (1.55 + 0.35 * Math.sin(t * 3)); S.line(cx, cy - 1, cx + Math.cos(th) * 6, cy - 1 + Math.sin(th) * 6, AMBER2);
       break;
     }
     case 'REPLIK8': {

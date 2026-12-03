@@ -106,7 +106,7 @@ export function summary(s) {
 // what the sequencer plays of a track
 export function seqTrack(s, i) {
   const t = s.tracks[i], m = machineOf(t.m);
-  return { m: MACHINE_INDEX[t.m], base: m.base, oct: t.oct, len: t.len, kit: t.m === 'REPLIK8' && t.kp[15] >= 0.5, mono: !!m.mono, tie: !!m.tie,
+  return { m: MACHINE_INDEX[t.m], base: m.base, oct: t.oct, len: t.len, kit: (t.m === 'REPLIK8' && t.kp[15] >= 0.5) || !!m.kit, mono: !!m.mono, tie: !!m.tie,
     nr: !!m.nr, mute: t.st[9] >= 0.5, pats: seqPats(s, t), algo: t.algo && t.algo.on ? t.algo : null,
     vary: t.vary && t.vary.amt > 0.004 ? { amt: t.vary.amt, seed: t.vary.seed | 0, feel: varyFeel(t), hint: varyHint(t) } : null };
 }
@@ -117,6 +117,7 @@ export function varyHint(t) {
   if (t.m === 'HEX·BD') return 'kick';
   if (t.m === 'HEX·SD') return 'back';
   if (t.m === 'HEX·TM') return 'perc';
+  if (machineOf(t.m).pads) { const o = {}; machineOf(t.m).pads.forEach((l, i) => { const r = roleOf(l); if (r) o[i] = r; }); return o; }
   if (t.m === 'REPLIK8' && t.kp[15] >= 0.5 && t.kit && KITS[t.kit]) {
     const o = {}; KITS[t.kit].forEach((p, i) => { const r = roleOf(p.label); if (r) o[i] = r; });
     return o;
