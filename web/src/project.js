@@ -67,7 +67,8 @@ export function seqTrack(s, i) {
   const locks = {};
   for (const [st, L] of Object.entries(t.locks || {})) locks[st] = Object.entries(L).map(([k, v]) => { const [src, key] = k.split(':'); return [src, +key, v]; });
   return { m: MACHINE_INDEX[t.m], base: m.base, oct: t.oct, len: t.len, kit: t.m === 'REPLIK8' && t.kp[15] >= 0.5, mono: !!m.mono, tie: !!m.tie,
-    nr: !!m.nr, mute: t.st[9] >= 0.5, steps: t.steps, locks, algo: t.algo && t.algo.on ? t.algo : null };
+    nr: !!m.nr, mute: t.st[9] >= 0.5, steps: t.steps, locks, algo: t.algo && t.algo.on ? t.algo : null,
+    vary: t.vary && t.vary.amt > 0.004 ? { amt: t.vary.amt, seed: t.vary.seed | 0 } : null };
 }
 // (0.2.0) a track's ALGO switched on: its rules as they were, or fresh ones (a drum's or a kit's: one sound to start)
 export function algoOn(t, kitOrDrum) {

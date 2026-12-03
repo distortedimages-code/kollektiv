@@ -199,18 +199,75 @@ export function stepEvents(pl, k, pos16 = 0) {
   return out;
 }
 
-// BAKE: the first `len16` 16ths of the ALGO as steps ([deg, vel, len] on each 16th; repeats closer than a 16th merge)
+// → STEPS (BAKE): the first `len16` 16ths of the ALGO as steps; what falls between the 16ths keeps where it falls
+// (a note's off, -0.5 .. 0.5 of a step: the grooves, the repeats, the strums stay as they were)
 export function bake(a, n, kit, len16) {
   const pl = plan(a, n, kit), steps = {};
   for (let k = 0; k * pl.d.div < len16; k++) {
     const at = k * pl.d.div;
     for (const e of stepEvents(pl, k, at)) {
-      const s = Math.round(at + e.dt);
+      const t = at + e.dt, s = Math.round(t);
       if (s < 0 || s >= len16) continue;
+      const off = Math.max(-0.49, Math.min(0.49, t - s));
       const L = steps[s] || (steps[s] = []);
       if (L.some(x => x[0] === e.deg)) continue;
-      L.push([e.deg, Math.round(e.vel * 100) / 100, Math.max(1, Math.round(e.len))]);
+      const note = [e.deg, Math.round(e.vel * 100) / 100, Math.max(1, Math.round(e.len))];
+      if (Math.abs(off) >= 0.02) note.push(Math.round(off * 1000) / 1000);
+      L.push(note);
     }
   }
   return steps;
+}
+
+// ------------------------------------------------------------------------------------------------ VARY (0.5.0)
+// A STEP track's own notes, played with more groove: VARY (0 .. 1) doses it, 0 is the sequence as written. The off
+// beats lean late, some notes last longer (some shorter), the quarters lean on, a note now and then drops (never on
+// a beat), moves to a neighbour of its chord or an octave (a melody), repeats half a step later; the empty steps next
+// to a note sometimes take a quieter copy of it (ghosts). The track varies over four passes of its loop (the fourth:
+// a fill in its last quarter). The decisions are fixed by the SEED (the dice draws another), and a decision taken at
+// a low VARY stays as it turns up: the knob only adds. The worklet and the page run this same code.
+export function varyPlan(steps, L, amt, seed, n, kit, tie) {
+  const a = Math.max(0, Math.min(1, amt || 0)), sd = (seed | 0) + 7;
+  const notesAt = s => steps[s] || [];
+  const variants = [];
+  for (let p = 0; p < 4; p++) {
+    const ev = Array.from({ length: L }, () => []);
+    const rB = (s, d, k) => hash(sd, 1000 + s, d + 64, k);          // the same on every pass (the groove's bones)
+    const rP = (s, d, k) => hash(sd, p * 977 + s, d + 64, k);        // this pass's own (the arrangement)
+    const fill = p === 3 ? 1 : 0;
+    for (let s = 0; s < L; s++) {
+      for (const [deg, vel, len, off] of notesAt(s)) {
+        if (s % 4 !== 0 && rB(s, deg, 1) < 0.12 * a) { ev[s].push({ dt: 0, deg, vel, len, drop: 1 }); continue; }
+        let dt = (off || 0) + (s & 1 ? 0.17 * a : 0) + (rB(s, deg, 2) - 0.5) * 0.14 * a;
+        let ln = len;
+        if (len > 0) {
+          if (rB(s, deg, 3) < 0.3 * a) ln = len * (rB(s, deg, 4) < 0.5 ? 2 : 1.5);
+          else if (rB(s, deg, 5) < 0.14 * a) ln = Math.max(0.4, len * 0.5);
+        }
+        let v = s % 4 === 0 ? vel * (1 + 0.15 * a) : vel * (1 - 0.28 * a * rB(s, deg, 6));
+        v = Math.max(0.05, Math.min(1, v));
+        let dg = deg;
+        if (!kit && rP(s, deg, 7) < (0.16 + 0.1 * fill) * a) dg = deg + [2, -2, n, -n, 4][Math.floor(rP(s, deg, 8) * 5)];
+        ev[s].push({ dt, deg: dg, vel: v, len: ln, moved: dg !== deg });
+        if (!tie && rP(s, deg, 9) < (fill ? 0.3 : 0.1) * a) ev[s].push({ dt: dt + 0.5, deg: dg, vel: v * 0.7, len: 0.4, add: 1 });
+      }
+    }
+    // ghosts: an empty step beside a note, a quieter copy of its neighbour (off beats first; the fill: the last quarter)
+    for (let s = 0; s < L; s++) {
+      if (notesAt(s).length) continue;
+      const prev = notesAt((s - 1 + L) % L), next = notesAt((s + 1) % L);
+      const src = prev.length ? prev[0] : next.length ? next[0] : null;
+      if (!src) continue;
+      const odds = (s & 1 ? 0.24 : 0.1) * a + (fill && s >= L * 0.75 ? 0.3 * a : 0);
+      if (rP(s, 0, 11) >= odds) continue;
+      ev[s].push({ dt: (s & 1 ? 0.17 * a : 0), deg: src[0], vel: Math.max(0.05, src[1] * 0.55), len: Math.min(1, src[2] || 1), add: 1, ghost: 1 });
+    }
+    variants.push(ev);
+  }
+  return { L, a, variants };
+}
+// the notes of the k-th step since play (the pass decides the variant), dropped ones left out
+export function varyEvents(vp, k) {
+  const L = vp.L, s = ((k % L) + L) % L, p = Math.floor(k / L) % 4;
+  return vp.variants[p][s].filter(e => !e.drop);
 }

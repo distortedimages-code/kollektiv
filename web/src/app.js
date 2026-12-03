@@ -7,7 +7,7 @@ import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, MASTER_PAGES, SCALES, 
 import * as ST from './sampletools.js';
 import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT,
   LOCKABLE, getLock, setLock, clearLock, clearLocks, hasLocks, algoOn } from './project.js';
-import { plan as algoPlan, stepEvents, bake as algoBake, DIVS, PHRASES } from './algo.js';
+import { plan as algoPlan, stepEvents, bake as algoBake, DIVS, PHRASES, varyPlan } from './algo.js';
 import { PixelScreen, drawMachine, drawTile, drawRing, drawAlgo, AMBER, DIM, RED } from './screens.js';
 const TRI = 16;             // (the worklet's report: sixteen numbers a track)
 
@@ -870,8 +870,69 @@ function renderSeq(m) {
     grid.append(cell); gridCells.push(cell);
   }
   seqPointer(grid);
-  m.append(sub, grid);
+  m.append(sub, varyStrip(), grid);
   paintSeq();
+}
+// (0.5.0) VARY: a fader that doses how much groove the track's own notes get (0: as written), the dice for another
+// take of it, KEEP to write the take into the steps. Drag along it; a double tap goes back to 0
+function varyStrip() {
+  const t = tr(), i = S.sel;
+  const amt = () => (t.vary && t.vary.amt) || 0;
+  const fill = h('i'), val = h('b');
+  const bar = h('div', { class: 'vbar' }, fill, h('span', {}, 'VARY'), val);
+  const show = () => { const a = amt(); fill.style.width = Math.round(a * 100) + '%'; val.textContent = a < 0.005 ? 'AS WRITTEN' : Math.round(a * 100) + '%'; };
+  const set = v => {
+    t.vary = { seed: 1, ...(t.vary || {}), amt: Math.round(clamp(v, 0, 1) * 100) / 100 };
+    show(); paintSeq(); clearTimeout(S.varyT); S.varyT = setTimeout(() => { pushSeq(i); touched(i); }, 60);
+  };
+  let drag = null, tapAt = 0;
+  bar.addEventListener('pointerdown', e => {
+    e.preventDefault(); try { bar.setPointerCapture(e.pointerId); } catch (x) {}
+    const now = performance.now();
+    if (now - tapAt < 300) { set(0); popValue('VARY', 'AS WRITTEN'); tapAt = 0; return; }
+    tapAt = now;
+    const r = bar.getBoundingClientRect(); drag = { r };
+    set((e.clientX - r.left) / r.width);
+  });
+  bar.addEventListener('pointermove', e => { if (drag) set((e.clientX - drag.r.left) / drag.r.width); });
+  const up = () => { if (drag) { drag = null; popValue('VARY', amt() < 0.005 ? 'AS WRITTEN' : Math.round(amt() * 100) + '%'); } };
+  bar.addEventListener('pointerup', up); bar.addEventListener('pointercancel', up);
+  const dice = h('button', { class: 'key dice', title: 'Another take', onclick: () => {
+    t.vary = { ...(t.vary || {}), seed: Math.floor(Math.random() * 1e6), amt: amt() < 0.05 ? 0.4 : amt() };
+    show(); paintSeq(); pushSeq(i); touched(i); popValue('VARY', 'ANOTHER TAKE');
+  } });
+  dice.innerHTML = '<svg viewBox="0 0 14 14"><rect x="1" y="1" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"/><rect x="3.5" y="3.5" width="2" height="2" fill="currentColor"/><rect x="8.5" y="8.5" width="2" height="2" fill="currentColor"/><rect x="6" y="6" width="2" height="2" fill="currentColor"/><rect x="8.5" y="3.5" width="2" height="2" fill="currentColor"/><rect x="3.5" y="8.5" width="2" height="2" fill="currentColor"/></svg>';
+  const keep = h('button', { class: 'key', title: 'Write this take into the steps', onclick: e => keepVary(e.currentTarget) }, 'KEEP');
+  requestAnimationFrame(show);
+  show();
+  return h('div', { class: 'vary' }, bar, dice, keep);
+}
+// KEEP: the take of the first pass written into the steps (its grooves as offsets, its lengths, its ghosts); VARY
+// back to 0, the sequence as written is now this one (the one before stays in the timeline)
+function keepVary(btn) {
+  const t = tr(), i = S.sel;
+  if (!t.vary || t.vary.amt < 0.005) { toast('TURN VARY UP FIRST'); return; }
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = '1'; btn.textContent = 'KEEP?'; btn.classList.add('live');
+    setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'KEEP'; btn.classList.remove('live'); } }, 1800);
+    return;
+  }
+  const vp = varyPlan(t.steps, t.len, t.vary.amt, t.vary.seed, scaleOf(S.p.scale).iv.length, isKit(t), !!mach().tie);
+  const steps = {};
+  vp.variants[0].forEach((L, st) => {
+    for (const e of L) {
+      if (e.drop) continue;
+      const tt = st + e.dt, s2 = ((Math.round(tt) % t.len) + t.len) % t.len, off = clamp(tt - Math.round(tt), -0.49, 0.49);
+      const A = steps[s2] || (steps[s2] = []);
+      if (A.some(x => x[0] === e.deg)) continue;
+      const note = [e.deg, Math.round(e.vel * 100) / 100, e.len > 0 ? Math.max(1, Math.round(e.len)) : 0];
+      if (Math.abs(off) >= 0.02) note.push(Math.round(off * 1000) / 1000);
+      A.push(note);
+    }
+  });
+  t.steps = steps; t.vary = { ...t.vary, amt: 0 };
+  pushSeq(i); touched(i); renderMain();
+  popValue('VARY', 'KEPT IN THE STEPS');
 }
 // ALGO: the ring of the rhythm (its pulses, accents, repeats, where it is), the pool of notes, the rules on three
 // pages of eight. BAKE writes what the rules play into steps (and goes back to STEP, to edit by hand)
@@ -889,7 +950,7 @@ function renderAlgo(m) {
     ...ALGO_PAGES.map((p, i) => h('button', { class: 'key' + (i === pi ? ' on' : ''), onclick: () => { S.algoPage[S.sel] = i; renderMain(); } }, p.id)),
   );
   const cv = h('canvas');
-  const ring = h('div', { class: 'ring' }, cv, h('button', { class: 'key bake', onclick: e => bakeAlgo(e.currentTarget) }, 'BAKE'));
+  const ring = h('div', { class: 'ring' }, cv, h('button', { class: 'key bake', title: 'Write what the rules play into the steps', onclick: e => bakeAlgo(e.currentTarget) }, '→ STEPS'));
   // the pool: eight degrees over PITCH (a kit's: eight pads) that the phrase walks
   const pool = h('div', { class: 'pool' }, h('span', { class: 'lab' }, isKit(t) ? 'PADS' : 'POOL'));
   const d = algoPlanOf(t).d;
@@ -916,8 +977,8 @@ function renderAlgo(m) {
 }
 function bakeAlgo(btn) {
   if (!btn.dataset.armed) {
-    btn.dataset.armed = '1'; btn.textContent = 'BAKE?'; btn.classList.add('live');
-    setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'BAKE'; btn.classList.remove('live'); } }, 1800);
+    btn.dataset.armed = '1'; btn.textContent = 'TO STEPS?'; btn.classList.add('live');
+    setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = '→ STEPS'; btn.classList.remove('live'); } }, 1800);
     return;
   }
   const t = tr(), pl = algoPlanOf(t), cyc = pl.d.N * pl.d.div;
@@ -925,7 +986,7 @@ function bakeAlgo(btn) {
   t.steps = algoBake(t.algo, scaleOf(S.p.scale).iv.length, isKit(t), len);
   t.len = len; t.locks = {}; t.algo.on = 0;
   pushSeq(S.sel); touched(S.sel); renderTracks(); renderMain();
-  popValue('BAKED', len + ' STEPS');
+  popValue('IN THE STEPS', len + ' STEPS · ALGO KEPT');
 }
 function paintSeq() {
   const t = tr();
@@ -934,14 +995,28 @@ function paintSeq() {
   for (const [s, L] of Object.entries(t.steps)) for (const [deg, vel, len] of L) {
     for (let k = 1; k < Math.max(1, len); k++) cover.set(((+s + k) % t.len) + ':' + deg, 1);
   }
+  // VARY's take (its first pass): the ghosts it adds, the notes it drops, the ones it moves or stretches
+  const va = new Map();
+  if (t.vary && t.vary.amt >= 0.005 && !isAlgo(t)) {
+    const vp = varyPlan(t.steps, t.len, t.vary.amt, t.vary.seed, scaleOf(S.p.scale).iv.length, isKit(t), !!mach().tie);
+    vp.variants[0].forEach((L, st) => { for (const e of L) {
+      const k = st + ':' + e.deg;
+      if (e.drop) va.set(k, 'vd'); else if (e.add && !va.has(k)) va.set(k, 'vg'); else if (e.moved && !va.has(k)) va.set(k, 'vg');
+      else if (!e.add && (Math.abs(e.dt) > 0.08 || e.len > 1.01 * ((t.steps[st] || []).find(x => x[0] === e.deg) || [0, 0, e.len])[2])) va.set(k, 'vm');
+    } });
+  }
   for (const cell of gridCells) {
     const step = +cell.dataset.step, deg = +cell.dataset.deg;
     const L = t.steps[step] || [];
     const note = L.find(x => x[0] === deg);
+    const v = va.get(step + ':' + deg);
     cell.classList.toggle('on', !!note);
     cell.classList.toggle('soft', !!note && note[1] < 0.5);
     cell.classList.toggle('tail', !note && cover.has(step + ':' + deg));
     cell.classList.toggle('lk', !!note && hasLocks(t, step));
+    cell.classList.toggle('vg', !note && v === 'vg');
+    cell.classList.toggle('vd', !!note && v === 'vd');
+    cell.classList.toggle('vm', !!note && v === 'vm');
   }
 }
 function seqPointer(grid) {

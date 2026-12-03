@@ -130,6 +130,19 @@ input { font: inherit; }
 .knobs.mini .knob span { font-size: 21px; line-height: 18px; max-width: 100%; }
 .trk.algo b::after { content: '◆'; font-size: 7px; vertical-align: top; margin-left: 1px; color: inherit; }
 
+/* (0.5.0) VARY: its fader, the dice, KEEP; what its take does on the grid */
+.vary { flex: none; display: flex; gap: 6px; margin-bottom: 6px; height: 30px; }
+.vbar { position: relative; flex: 1; border: 2px solid var(--frame); background: #000; touch-action: none; overflow: hidden; display: flex; align-items: center; justify-content: space-between; padding: 0 8px; }
+.vbar i { position: absolute; left: 0; top: 0; bottom: 0; background: repeating-linear-gradient(90deg, var(--amber) 0 3px, #8a5f00 3px 4px); opacity: .55; pointer-events: none; }
+.vbar span { position: relative; font: 700 9px var(--silk); letter-spacing: 2px; color: var(--amber); pointer-events: none; }
+.vbar b { position: relative; font: 20px var(--vt); font-weight: normal; color: var(--white); pointer-events: none; }
+.vary .key { min-height: 0; height: 30px; padding: 0 8px; font-size: 10px; }
+.vary .dice { width: 34px; padding: 0; display: flex; align-items: center; justify-content: center; color: var(--amber); }
+.vary .dice svg { width: 16px; height: 16px; }
+.cell.vg::after { content: ''; position: absolute; inset: 32%; border: 2px dashed var(--amber); opacity: .8; }
+.cell.vd { opacity: .45; }
+.cell.vm::after { content: ''; position: absolute; right: 3px; bottom: 3px; width: 5px; height: 5px; background: #000; }
+
 /* (0.4.0) the door: START / JOIN; the welcome card of a jam joined */
 .door .doorbtns { display: flex; gap: 8px; width: 100%; max-width: 420px; }
 .door .doorbtns .big { flex: 1; padding-left: 4px; padding-right: 4px; font-size: 14px; letter-spacing: 1px; }
