@@ -49,7 +49,7 @@ const S = {
 };
 const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
 if (/[?&]local\b/.test(location.search)) window.__kv = { S, get slotOf() { return slotOf; } };   // (local tests)
-const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO', '909': '909', WEST: 'WST' };
+const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO', '909': '909', WEST: 'WST', '808': '808', 'SDS·8': 'SDS' };
 const tr = () => S.p.tracks[S.sel];
 const mach = () => machineOf(tr().m);
 const isKit = (t = tr()) => (t.m === 'REPLIK8' && t.kp[15] >= 0.5) || !!machineOf(t.m).kit;   // (0.10.0: the 909's pads)
@@ -353,7 +353,7 @@ function door(msg) {
 }
 function doorAnim(cv) {
   const S2 = new PixelScreen(cv, 3);
-  const names = MACHINES.map(m => m.id);
+  const names = MACHINES.filter(m => !m.hidden).map(m => m.id);
   const loop = t => {
     if (!cv.isConnected) return;
     S2.clear();
@@ -433,16 +433,18 @@ function freeTrack(prefer) {
   const pick = (prefer && empty.find(x => prefer(x.t))) || empty[0] || T.slice().sort((a, b) => a.n - b.n)[0];
   return pick.i;
 }
-const SYNTHS = ['JUNO', 'SY·RAW', 'EPROM', 'MUTANT', 'TAURUS', 'HALO', 'CHOIR'];
+const SYNTHS = ['JUNO', 'SY·RAW', 'EPROM', 'MUTANT', 'TAURUS', 'HALO', 'CHOIR', 'WEST'];
 function doMove(id) {
   if (id === 'TWEAK') { S.mode = 'SEQ'; render(); toast("GO WILD · EVERY RIFF STAYS ON THE TIMELINE"); return; }
-  const drum = t => t.m === 'REPLIK8' && rmOf(t) === 'KIT' || /^HEX/.test(t.m);
+  const drum = t => isKit(t) || /^HEX/.test(t.m);
   const i = freeTrack(id === 'BEAT' ? drum : null);
   const had = Object.keys(S.p.tracks[i].steps).length || isAlgo(S.p.tracks[i]);
   selectTrack(i);
   if (id === 'BEAT') {
-    chooseMachine('REPLIK8');
-    chooseKit(Math.random() < 0.5 ? 'CLASSIC' : 'WARPED');
+    // (0.12.0) a kit, a drum machine: REPLIK8's kits, the 909, the 808, the SDS·8
+    const r = Math.floor(Math.random() * 5);
+    if (r < 2) { chooseMachine('REPLIK8'); chooseKit(r === 0 ? 'CLASSIC' : 'WARPED'); }
+    else chooseMachine(['909', '808', 'SDS·8'][r - 2]);
     tr().steps = {}; if (tr().algo) tr().algo.on = 0; pushSeq(i);
     S.mode = 'SEQ'; render();
     toast('TRACK ' + (i + 1) + ' · TAP THE GRID, KICK ON 1');
@@ -654,6 +656,7 @@ function renderMach(m) {
   const wrap = h('div', { class: 'mach' });
   const grid = h('div', { class: 'tiles' });
   for (const M of MACHINES) {
+    if (M.hidden && M.id !== t.m) continue;          // (0.12.0: the HEX kit, gone from the list; an old jam's still plays)
     const cv = h('canvas');
     const tile = h('button', { class: 'tile' + (M.id === t.m ? ' on' : ''), onclick: () => chooseMachine(M.id) }, cv, h('small', {}, M.long.split(' · ')[0]), h('b', {}, M.name));
     grid.append(tile);

@@ -13,7 +13,7 @@ for f in core/kv_engine.cpp core/impakt/sk_eprom.cpp core/impakt/sk_halo.cpp cor
          core/impakt/sk_master.cpp core/impakt/sk_west.cpp core/impakt/sk_spring.cpp \
          core/replik8/Polyphase.cpp core/replik8/Oversampler.cpp core/replik8/VAFilter.cpp core/replik8/Cube.cpp core/replik8/Limiter.cpp \
          core/mifm1/mi_taurus.cc \
-         core/kv_fx.cpp core/kv_mod.cpp core/kv_909.cpp core/impakt/sk_lfo_tables.cpp core/kv_warps.cpp core/mi/warps/dsp/modulator.cc core/mi/warps/dsp/oscillator.cc core/mi/warps/resources.cc \
+         core/kv_fx.cpp core/kv_mod.cpp core/kv_909.cpp core/kv_808.cpp core/kv_sds.cpp core/impakt/sk_lfo_tables.cpp core/kv_warps.cpp core/mi/warps/dsp/modulator.cc core/mi/warps/dsp/oscillator.cc core/mi/warps/resources.cc \
          core/mi/stmlib/dsp/units.cc core/mi/stmlib/utils/random.cc; do
     o="$OUT/$(basename "$f").o"
     clang++ $CXXF -c "$f" -o "$o"

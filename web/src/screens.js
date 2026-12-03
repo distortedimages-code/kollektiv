@@ -54,7 +54,28 @@ export function drawMachine(S, mid, d, t) {
     case 'JUNO': return juno(S, d, t, W, H, lvl);
     case '909': return v909(S, d, t, W, H, lvl);
     case 'WEST': return west(S, d, t, W, H, lvl);
+    case '808': return v909(S, d, t, W, H, lvl, V8N);
+    case 'SDS·8': return sds8(S, d, t, W, H, lvl);
   }
+}
+// (0.12.0) 808·OVR: its eleven channels, as the 909's screen; SDS·8: the hexagonal pads (kick, snare, three toms, perc)
+// lit by their voices, the gated room's gate
+const V8N = ['BD', 'SD', 'LT', 'MT', 'HT', 'RS', 'CP', 'CH', 'OH', 'CY', 'CB'];
+const SDN = ['BD', 'SD', 'T1', 'T2', 'T3', 'PC'];
+function sds8(S, d, t, W, H, lvl) {
+  const info = d.info || [];
+  const r = Math.max(5, Math.floor((H - 12) / 4.2)), y1 = 9 + r, y2 = H - 3 - r;
+  const pos = [[r + 4, y2 + 1], [r * 3 + 8, y1], [r * 5 + 12, y2 + 1], [r * 7 + 16, y1], [r * 9 + 20, y2 + 1], [r * 11 + 24, y1]];
+  for (let i = 0; i < 6; i++) {
+    const [x, y] = pos[i], e = Math.min(1, (info[4 + i] || 0) * 2.2);
+    if (x + r > W - 14) break;
+    hexDraw(S, x, y, r, e > 0.05 ? AMBER2 : DIM, e > 0.05 ? (e > 0.5 ? AMBER : '#3a2700') : null);
+    S.text(SDN[i], x, y - 2, e > 0.3 ? '#000' : DIM, 1, 'center');
+  }
+  // the room's gate: open, shut
+  const g = info[10] || 0, gx = W - 9;
+  S.frame(gx, 9, 6, H - 12, DIM);
+  if (g > 0.02) S.rect(gx + 1, H - 4 - Math.round(g * (H - 14)), 4, Math.max(1, Math.round(g * (H - 14))), RED);
 }
 
 // (0.11.0) WEST: its wave folding over itself as hard as the folder drives it, the vactrol's light (gate 1 lit by the
@@ -82,14 +103,14 @@ function west(S, d, t, W, H, lvl) {
 
 // (0.10.0) 909·OVR: its twelve voices as the original's row of keys, each lit as it sounds, and the supply's needle
 const V9N = ['BD', 'SD', 'LT', 'MT', 'HT', 'RIM', 'CP', 'CH', 'OH', 'CY', 'RD', 'ZAP'];
-function v909(S, d, t, W, H, lvl) {
+function v909(S, d, t, W, H, lvl, names = V9N) {
   const info = d.info || [], kp = (d.track && d.track.kp) || [];
   const gw = Math.floor((W - 24) / 6), gh = Math.floor((H - 12) / 2);
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < names.length; i++) {
     const c = i % 6, r = Math.floor(i / 6), x = 2 + c * gw, y = 9 + r * gh, e = Math.min(1, (info[4 + i] || 0) * 2.2);
     S.frame(x, y, gw - 2, gh - 2, e > 0.05 ? AMBER : DIM);
     if (e > 0.02) S.rect(x + 1, y + gh - 3 - Math.round(e * (gh - 4)), gw - 4, Math.max(1, Math.round(e * (gh - 4))), e > 0.6 ? RED : AMBER);
-    S.text(V9N[i], x + (gw - 2) / 2, y + 2, e > 0.3 ? '#000' : DIM, 1, 'center');
+    S.text(names[i], x + (gw - 2) / 2, y + 2, e > 0.3 ? '#000' : DIM, 1, 'center');
   }
   // the supply: VOLTAGE's needle, the feedbacks under it
   const vx = W - 21, v = kp[40] ?? 0.45, cy = 19;
@@ -473,6 +494,17 @@ export function drawTile(S, mid, t, on, lvl = 0) {
     }
     case 'JUNO': {
       for (let i = 0; i < 6; i++) { const v = (Math.sin(t * 1.5 + i * 0.9) + 1) * 0.5; S.rect(cx - 12 + i * 4, cy - 6, 1, 12, DIM); S.rect(cx - 13 + i * 4, cy + 5 - Math.round(v * 10), 3, 2, i % 2 ? AMBER2 : col); }
+      break;
+    }
+    case '808': {
+      const beat = (t * 2) % 1, r = 4 + Math.round((1 - Math.min(1, beat * 3)) * 4);
+      for (let a = 0; a < 24; a++) { const th = a / 24 * Math.PI * 2; S.dot(cx - 6 + Math.cos(th) * r, cy + Math.sin(th) * r * 0.8, a % 2 ? DIM : col); }
+      for (let i = 0; i < 4; i++) S.rect(cx + 5 + i * 3, cy - 3 + (Math.floor(t * 4) % 4 === i ? -2 : 0), 2, 6, Math.floor(t * 4) % 4 === i ? AMBER2 : DIM);
+      break;
+    }
+    case 'SDS·8': {
+      const hit = Math.floor(t * 3) % 3;
+      for (let j = 0; j < 3; j++) { const P = hexPts(cx - 9 + j * 9, cy + (j % 2 ? -3 : 3), 4); for (let i = 0; i < 6; i++) S.line(P[i][0], P[i][1], P[(i + 1) % 6][0], P[(i + 1) % 6][1], j === hit ? AMBER2 : col); }
       break;
     }
     case 'WEST': {

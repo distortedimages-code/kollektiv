@@ -33,6 +33,7 @@
 #include "kv_fx.h"
 #include "kv_mod.h"
 #include "kv_909.h"
+#include "kv_808.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -47,6 +48,7 @@ enum Machine { KM_EPROM = 0, KM_HALO, KM_CHOIR, KM_TAURUS, KM_MUTANT, KM_REPLIK,
                KM_SYRAW, KM_HEXBD, KM_HEXSD, KM_HEXTM, KM_JUNO,          // (0.2.0)
                KM_V909,                                                    // (0.10.0) 909·OVR
                KM_WEST,                                                    // (0.11.0) IMPAKT's WEST, on macros
+               KM_V808, KM_SDS8,                                           // (0.12.0) 808·OVR, SDS·8
                KM_COUNT };
 // the strip
 enum Strip { S_CUT = 0, S_RES, S_FTYP, S_DRV, S_VOL, S_PAN, S_DLY, S_REV, S_DUCK, S_MUTE, S_QUANT,
@@ -815,6 +817,7 @@ struct KTrack
     sk::Ms20Filter vf[2]; float vfenv[2], vfLast[2]; int vfOn[2];
     Juno ju;
     V909 v9;                        // (0.10.0)
+    V808 v8; SDS8 sd;               // (0.12.0)
     // TAURUS: its gate, held by a key, or for a time
     int tGate, tHeld, tNote; float tHoldLeft;
     Mutant mu;
@@ -1093,6 +1096,8 @@ void setMachine (int t, int km)
     for (auto& v : k.ju.v) v.active = 0;
     for (auto& v : k.gr.v) v.active = 0;
     if (km == KM_V909 && k.machine != KM_V909) v9Init (k.v9);
+    if (km == KM_V808 && k.machine != KM_V808) v8Init (k.v8);
+    if (km == KM_SDS8 && k.machine != KM_SDS8) sdInit (k.sd);
     if (km == KM_WEST && k.machine != KM_WEST) { westDefaults (t); E.tr[t].wsNext = 0; E.tr[t].wsShake = 0.0f; }
     // (0.3.0) another machine: its own settings start from nothing (the page sends them all), not the last one's
     if (km != k.machine) std::memset (k.kp, 0, sizeof (k.kp));
@@ -1363,7 +1368,7 @@ void noteOn (int t, int midi, float vel, float holdSec, int pad)
     const int key = midi;
     // the quantiser on the machines of KOLLEKTIV's own (IMPAKT's quantise themselves): the scale, or the chord followed
     // (0.3.0: not REPLIK8's: its notes are the scale's degrees from the sample's own pitch, as the page sends them)
-    if (! isImp (k.machine) && k.st[S_QUANT] >= 0.5f && k.machine != KM_REPLIK && k.machine != KM_V909)
+    if (! isImp (k.machine) && k.st[S_QUANT] >= 0.5f && k.machine != KM_REPLIK && k.machine != KM_V909 && k.machine != KM_V808 && k.machine != KM_SDS8)
     {
         const u32 qm = E.quantMask();
         if (qm && qm != 0xFFFu) midi = (int) std::lround ((float) midi + sk::qPitch (0.0f, mtof ((float) midi), qm));
@@ -1388,6 +1393,8 @@ void noteOn (int t, int midi, float vel, float holdSec, int pad)
     }
     if (k.machine == KM_JUNO) { juStart (k.ju, k.kp, midi, key, vel, holdSec); k.hits++; return; }
     if (k.machine == KM_V909) { v9Start (k.v9, k.kp, midi - 36, vel); k.hits++; return; }    // (its pads: 36 up)
+    if (k.machine == KM_V808) { v8Start (k.v8, k.kp, midi - 36, vel); k.hits++; return; }
+    if (k.machine == KM_SDS8) { sdStart (k.sd, k.kp, midi - 36, vel, E.quantMask()); k.hits++; return; }
     impNoteOn (t, midi, vel, holdSec, pad);
 }
 
@@ -1400,7 +1407,7 @@ void noteOff (int t, int midi)
     if (k.machine == KM_MUTANT) { muRelease (k.mu, midi); return; }
     if (k.machine == KM_REPLIK) { rkRelease (k.rk, midi); grRelease (k.gr, midi); return; }
     if (k.machine == KM_JUNO) { juRelease (k.ju, midi); return; }
-    if (k.machine == KM_V909) return;                                   // (one-shots)
+    if (k.machine == KM_V909 || k.machine == KM_V808 || k.machine == KM_SDS8) return;   // (one-shots)
     // (IMPAKT's: the voice holding this key, if it still does: a key let go after another was pressed leaves the new one)
     impNoteOff (t, midi);
 }
@@ -1535,6 +1542,8 @@ void renderChunk (int n, float* L, float* R)
             case KM_EPROM: case KM_HALO: case KM_CHOIR: case KM_SYRAW: case KM_HEXBD: case KM_HEXSD: case KM_HEXTM: case KM_WEST: impRender (t, n); break;
             case KM_JUNO: juRender (k.ju, k.kp, k.mid, k.side, n); break;
             case KM_V909: v9Render (k.v9, k.kp, k.mid, n, SR); break;
+            case KM_V808: v8Render (k.v8, k.kp, k.mid, n, SR); break;
+            case KM_SDS8: sdRender (k.sd, k.kp, k.mid, k.side, n, SR); break;
             case KM_TAURUS:
             {
                 if (k.tGate && ! k.tHeld && k.tHoldLeft > 0.0f) { k.tHoldLeft -= (float) n; if (k.tHoldLeft <= 0.0f) { taurus_gate (t, 0); k.tGate = 0; } }
@@ -1718,7 +1727,7 @@ void init (float sr)
             v.drP = (float) ((hash32 (0xBEEFu + (u32) (t * 8 + q)) >> 8) & 0xFFFF) / 32768.0f - 1.0f;
         }
         std::memset (k.ju.cho, 0, sizeof (k.ju.cho));
-        v9Init (k.v9);
+        v9Init (k.v9); v8Init (k.v8); sdInit (k.sd);
         k.machine = KM_EPROM;
         if (! k.fx) k.fx = fxNew (sr, t);
         fxDefaults (k.fxp);
@@ -1886,6 +1895,8 @@ EXPORT(kv_track_info)  const float* kv_track_info (int t)
     }
     else if (k.machine == kv::KM_TAURUS) { INFO[4] = (float) k.tGate; INFO[5] = (float) k.tNote; }
     else if (k.machine == kv::KM_V909) { for (int q = 0; q < kv::V9_VOICES; ++q) INFO[4 + q] = k.v9.lvl[q]; }
+    else if (k.machine == kv::KM_V808) { for (int q = 0; q < kv::V8_VOICES; ++q) INFO[4 + q] = k.v8.lvl[q]; }
+    else if (k.machine == kv::KM_SDS8) { for (int q = 0; q < kv::SD_VOICES; ++q) INFO[4 + q] = k.sd.lvl[q]; INFO[10] = k.sd.gate; }
     else if (k.machine == kv::KM_WEST) { float w[sk::WS_INFO + 8]; kv::E.westInfo (t, w); for (int q = 0; q < 12; ++q) INFO[4 + q] = w[q]; }
     else if (k.machine == kv::KM_JUNO)
     {

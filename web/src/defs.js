@@ -180,19 +180,19 @@ export const MACHINES = [
     ] },
   // the HEX kit: IMPAKT's hexagonal-pad analog drums (triangle VCO + transistor noise through a 4-pole, BAL between
   // them, CLICK, BEND timed by DECAY; harder hits brighter); they play the scale's degrees from their own pitch
-  { id: 'HEX·BD', name: 'HEX·BD', long: 'HEX ANALOG KICK · NOISE · BEND', mono: true, base: 60, nr: true, drum: true, color: '#ff9d2e',
+  { hidden: true, id: 'HEX·BD', name: 'HEX·BD', long: 'HEX ANALOG KICK · NOISE · BEND', mono: true, base: 60, nr: true, drum: true, color: '#ff9d2e',
     pages: [
       { id: 'KICK', knobs: [k('FILTER', 'ip', P.A, hexF), k('BEND', 'ip', P.B, bend, { bip: true }), k('BALANCE', 'ip', P.C, bal), k('CLICK', 'ip', P.D),
         k('SWEEP', 'ip', P.E, off(pct)), k('ATTACK', 'ip', P.F, off(v => (2 * v).toFixed(1) + 'oct')), k('DECAY', 'ip', P.DEC, v => sec(0.05 * Math.pow(40, v))), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
       { id: 'FILTER', knobs: VF_KNOBS() },
     ] },
-  { id: 'HEX·SD', name: 'HEX·SD', long: 'HEX ANALOG SNARE · NOISE · RIM', mono: true, base: 60, nr: true, drum: true, color: '#ff7b2e',
+  { hidden: true, id: 'HEX·SD', name: 'HEX·SD', long: 'HEX ANALOG SNARE · NOISE · RIM', mono: true, base: 60, nr: true, drum: true, color: '#ff7b2e',
     pages: [
       { id: 'SNARE', knobs: [k('FILTER', 'ip', P.A, hexF), k('BEND', 'ip', P.B, bend, { bip: true }), k('BALANCE', 'ip', P.C, bal), k('CLICK', 'ip', P.D),
         k('RESO', 'ip', P.E), k('RIM', 'ip', P.F, off(pct)), k('DECAY', 'ip', P.DEC, v => sec(0.04 * Math.pow(40, v))), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
       { id: 'FILTER', knobs: VF_KNOBS() },
     ] },
-  { id: 'HEX·TM', name: 'HEX·TM', long: 'HEX ANALOG TOMS · NOISE · BEND', mono: true, base: 60, nr: true, drum: true, color: '#ffae5e',
+  { hidden: true, id: 'HEX·TM', name: 'HEX·TM', long: 'HEX ANALOG TOMS · NOISE · BEND', mono: true, base: 60, nr: true, drum: true, color: '#ffae5e',
     pages: [
       { id: 'TOMS', knobs: [k('FILTER', 'ip', P.A, hexF), k('BEND', 'ip', P.B, bend, { bip: true }), k('BALANCE', 'ip', P.C, bal), k('CLICK', 'ip', P.D),
         k('SWEEP', 'ip', P.E, off(pct)), k('SIZE', 'ip', P.F, list(['HI', 'MID', 'LOW']), st(3)), k('DECAY', 'ip', P.DEC, v => sec(0.06 * Math.pow(50, v))), k('TUNE', 'ip', P.TUNE, tune, { bip: true })] },
@@ -243,6 +243,43 @@ MACHINES.push({ id: 'WEST', name: 'WEST', long: 'WEST COAST · FOLDS · LOW-PASS
       k('FOLDER', 'kp', 11, list(['SINE', 'CELL']), st(2)), k('MOD WAVE', 'kp', 12, list(['SAW', 'SQR', 'TRI']), st(3)), k('GLIDE', 'kp', 13, off(pct)),
       k('LAYER', 'kp', 14, off(pct)), k('DRONE', 'kp', 15, off(pct))] },
   ] });
+// (0.12.0) 808·OVR: the 909·OVR's way with the 1980 machine (core kv_808.cpp)
+export const V808_PADS = ['KICK', 'SNARE', 'CLAP', 'RIM', 'CL HAT', 'OP HAT', 'CYMBAL', 'COWBELL', 'LO TOM', 'MID TOM', 'HI TOM', 'LO CONGA', 'MID CONGA', 'HI CONGA', 'CLAVES', 'MARACAS'];
+const v8 = (label, key, fmt = pct, more = {}) => k(label, 'kp', key, fmt, more);
+const v8tune = (lo, oct) => v => hz(lo * Math.pow(2, v * oct)) + 'Hz';
+const VOLT_PAGE = { id: 'VOLT', knobs: [v8('VOLTAGE', 40, v => (9 + v * 9).toFixed(1) + 'V'), v8('FB FM', 41, off(pct)), v8('FB AM', 42, off(pct)), v8('DYNAMICS', 43),
+  v8('ACCENT', 44, off(pct)), v8('PUNCH', 45, off(pct)), v8('SATURATE', 46, off(pct)), v8('VOLUME', 47)] };
+MACHINES.push({ id: '808', name: '808·OVR', long: 'OVERVOLTED 808 · BOOM · FM · AM FEEDBACK', base: 36, kit: true, drum: true, color: '#ff7a1c', pads: V808_PADS,
+  pages: [
+    { id: 'KICK', knobs: [v8('TUNE', 0, v8tune(38, 1)), v8('DECAY', 1, v => sec(0.06 * Math.pow(40, v))), v8('TONE', 2), v8('SWEEP', 3),
+      v8('FM', 4, off(pct)), v8('AM', 5, off(pct)), v8('DRIVE', 6, off(pct)), v8('LEVEL', 7)] },
+    { id: 'SNARE', knobs: [v8('TUNE', 8, v8tune(160, 0.8)), v8('TONE', 9), v8('SNAPPY', 10), v8('DECAY', 11), v8('FM', 12, off(pct)), v8('AM', 13, off(pct)),
+      v8('DRIVE', 14, off(pct)), v8('LEVEL', 15)] },
+    { id: 'TOMS', knobs: [v8('LOW', 16, v8tune(75, 1)), v8('MID', 17, v8tune(110, 1)), v8('HIGH', 18, v8tune(160, 1)), v8('DECAY', 19), v8('NOISE', 20, off(pct)),
+      v8('FM', 21, off(pct)), v8('DRIVE', 22, off(pct)), v8('LEVEL', 23)] },
+    { id: 'METAL', knobs: [v8('CL HAT', 24), v8('OP HAT', 25), v8('CYMBAL', 26), v8('CYM TONE', 27), v8('METAL', 28, bip(100), { bip: true }),
+      v8('COWBELL', 29, v => hz(540 * Math.pow(2, v - 0.5)) + 'Hz'), v8('CB DECAY', 30), v8('LEVEL', 31)] },
+    { id: 'PERC', knobs: [v8('CLAP', 32), v8('SPREAD', 33), v8('RIM TUNE', 34, bip(100), { bip: true }), v8('CLAVES', 35, bip(100), { bip: true }),
+      v8('MARACAS', 36), v8('CONGAS', 37, bip(100), { bip: true }), v8('DRIVE', 38, off(pct)), v8('LEVEL', 39)] },
+    VOLT_PAGE,
+  ] });
+export const V808_DEFAULT = [0.4, 0.5, 0.4, 0.3, 0.1, 0.05, 0.3, 0.8,  0.5, 0.5, 0.55, 0.45, 0.15, 0.1, 0.25, 0.7,
+  0.5, 0.5, 0.5, 0.5, 0.35, 0.05, 0.25, 0.7,  0.4, 0.5, 0.55, 0.5, 0.5, 0.5, 0.4, 0.6,  0.5, 0.5, 0.5, 0.5, 0.4, 0.5, 0.3, 0.7,
+  0.4, 0.12, 0.08, 0.6, 0.5, 0.35, 0.35, 0.75];
+// (0.12.0) SDS·8: Simmons' five channels (MIFM1's SDS voice), sixteen pads, the BRAIN (core kv_sds.cpp)
+export const SDS_PADS = ['KICK', 'SNARE', 'HI TOM', 'MID TOM', 'LOW TOM', 'KICK HARD', 'RIM', 'PERC', 'TOM 1', 'TOM 2', 'TOM 3', 'TOM 4', 'TOM 5', 'TOM 6', 'TOM 7', 'TOM 8'];
+const sdsCh = (id, b) => ({ id, knobs: [k('PITCH', 'kp', b, bip(24, 'st'), { bip: true }),
+  k('BEND', 'kp', b + 1, v => { const x = 2 * v - 1, st = Math.round(48 * x * (0.3 + 0.7 * Math.abs(x))); return st === 0 ? 'OFF' : (st > 0 ? 'DOWN ' : 'UP ') + Math.abs(st); }, { bip: true }),
+  k('DECAY', 'kp', b + 2, v => sec(0.02 * Math.pow(2, v * 7.6))), k('FILTER', 'kp', b + 3, v => hz(60 * Math.pow(2, v * 7.9)) + 'Hz'),
+  k('N.DECAY', 'kp', b + 4, v => '×' + Math.pow(2, (v - 0.5) * 4).toFixed(2)), k('BALANCE', 'kp', b + 5, v => v < 0.01 ? 'TONE' : v > 0.99 ? 'NOISE' : 'N ' + pct(v)),
+  k('CLICK', 'kp', b + 6), k('LEVEL', 'kp', b + 7)] });
+MACHINES.push({ id: 'SDS·8', name: 'SDS·8', long: 'SIMMONS SDS-8 · TONE + NOISE · GATED ROOM', base: 36, kit: true, drum: true, color: '#e23ae0', pads: SDS_PADS,
+  pages: [sdsCh('KICK', 0), sdsCh('SNARE', 8), sdsCh('TOMS', 16),
+    { id: 'BRAIN', knobs: [k('DYNAMICS', 'kp', 24), k('DRIVE', 'kp', 25), k('2ND SKIN', 'kp', 26, off(pct)), k('ROOM', 'kp', 27, off(pct)), k('SIZE', 'kp', 28),
+      k('GATE', 'kp', 29, v => Math.round((0.05 + 0.6 * v * v) * 1000) + 'ms'), k('SPREAD', 'kp', 30, v => '±' + Math.round(2 + 10 * v) + 'st'), k('VOLUME', 'kp', 31)] },
+  ] });
+export const SDS_DEFAULT = [0.5, 0.715, 0.52, 0.55, 0.45, 0.1, 0.6, 0.8,  0.5, 0.56, 0.57, 0.78, 0.55, 0.6, 0.22, 0.75,
+  0.5, 0.765, 0.64, 0.55, 0.55, 0.16, 0.42, 0.75,  0.6, 0.45, 0.2, 0.25, 0.5, 0.4, 0.4, 0.75];
 export const WEST_DEFAULT = [0.35, 0.3, 0.1, 0.3, 0, 0, 0.1, 0.25, 0.5, 0.5, 0.5 / 3, 0.25, 2.5 / 3, 0, 0, 0];
 export const V909_DEFAULT = [0.45, 0.5, 0.5, 0.5, 0.15, 0.1, 0.35, 0.8,  0.5, 0.5, 0.6, 0.45, 0.2, 0.15, 0.3, 0.7,
   0.5, 0.5, 0.5, 0.5, 0.4, 0.1, 0.3, 0.7,  0.3, 0.5, 0.5, 0.5, 0.35, 0.6, 0.6, 0.6,  0.5, 0.5, 0.5, 0.5, 0.5, 0.6, 0.35, 0.7,
@@ -344,11 +381,15 @@ export function machineDefaults(id) {
   if (id === 'JUNO') return { ip: {}, kp: OWN_PRESETS.JUNO[0].kp.slice() };
   if (id === '909') return { ip: {}, kp: V909_DEFAULT.slice() };
   if (id === 'WEST') return { ip: {}, kp: WEST_DEFAULT.slice() };
+  if (id === '808') return { ip: {}, kp: V808_DEFAULT.slice() };
+  if (id === 'SDS·8') return { ip: {}, kp: SDS_DEFAULT.slice() };
   return { ip: {}, kp: [] };
 }
 
 // the sounds of KOLLEKTIV's own machines (IMPAKT's come from its factory presets)
 const v9p = o => { const a = V909_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
+const v8p = o => { const a = V808_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
+const sdp = o => { const a = SDS_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
 export const OWN_PRESETS = {
   // (0.10.0) 909·OVR: kp 40 VOLTAGE, 41 FB FM, 42 FB AM, 43 DYNAMICS, 44 ACCENT, 45 PUNCH, 46 SATURATE
   '909': [
@@ -370,6 +411,26 @@ export const OWN_PRESETS = {
     { name: 'CHAOS TOY', kp: [0.6, 0.6, 0.65, 0.25, 0.5, 0.4, 0.95, 0.7, 0.5, 0.6, 1.5 / 3, 0.75, 0.5 / 3, 0, 0.3, 0] },
     { name: 'SPRING BLOOM', kp: [0.6, 0.25, 0.15, 0.95, 0, 0, 0.15, 0.85, 0.5, 0.5, 0.5 / 3, 0.25, 2.5 / 3, 0.3, 0.35, 0] },
     { name: 'DRONE GATE', kp: [0.45, 0.45, 0.35, 0.8, 0.2, 0.3, 0.4, 0.7, 0.5, 0.5, 2.5 / 3, 0.25, 0.5 / 3, 0.2, 0.3, 0.4] },
+  ],
+  // (0.12.0) 808·OVR: kp 0 KICK TUNE 1 DECAY 2 TONE 3 SWEEP 4 FM 5 AM 6 DRIVE · 40 VOLTAGE 41 FB FM 42 FB AM 43 DYNAMICS
+  // 44 ACCENT 45 PUNCH 46 SATURATE
+  '808': [
+    { name: 'OVERVOLT', kp: V808_DEFAULT.slice() },
+    { name: 'CLEAN 80', kp: v8p({ 4: 0, 5: 0, 6: 0.1, 12: 0, 13: 0, 14: 0.08, 21: 0, 22: 0.08, 38: 0.1, 40: 0.05, 41: 0, 42: 0, 45: 0.1, 46: 0.05 }) },
+    { name: 'TRAP BOOM', kp: v8p({ 0: 0.25, 1: 0.85, 3: 0.45, 6: 0.75, 2: 0.25, 40: 0.55, 46: 0.6, 45: 0.3, 24: 0.25 }) },
+    { name: 'MIAMI', kp: v8p({ 0: 0.45, 1: 0.7, 2: 0.6, 10: 0.7, 11: 0.55, 29: 0.55, 40: 0.3, 43: 0.75 }) },
+    { name: 'DISTORTED', kp: v8p({ 4: 0.4, 5: 0.35, 6: 0.95, 14: 0.8, 22: 0.7, 38: 0.8, 40: 0.85, 41: 0.3, 42: 0.25, 46: 0.85, 47: 0.6 }) },
+    { name: 'FEEDBACK', kp: v8p({ 4: 0.55, 5: 0.5, 12: 0.6, 13: 0.5, 21: 0.5, 40: 0.7, 41: 0.8, 42: 0.65, 46: 0.6, 47: 0.6 }) },
+  ],
+  // (0.12.0) SDS·8: a channel's PITCH BEND DECAY FILTER N.DECAY BALANCE CLICK LEVEL (KICK 0, SNARE 8, TOMS 16) · 24 DYNAMICS
+  // 25 DRIVE 26 2ND SKIN 27 ROOM 28 SIZE 29 GATE 30 SPREAD 31 VOLUME
+  'SDS·8': [
+    { name: 'SDS-8', kp: SDS_DEFAULT.slice() },
+    { name: 'GATED 84', kp: sdp({ 27: 0.7, 28: 0.65, 29: 0.45, 26: 0.3, 25: 0.55, 9: 0.6, 13: 0.65 }) },
+    { name: 'PEW TOMS', kp: sdp({ 17: 0.92, 18: 0.7, 23: 0.8, 21: 0.08, 30: 0.55, 27: 0.3 }) },
+    { name: 'ELECTRIC SNARE', kp: sdp({ 11: 0.88, 13: 0.75, 14: 0.45, 10: 0.5, 9: 0.6, 27: 0.4, 29: 0.3 }) },
+    { name: 'TABLA UP', kp: sdp({ 1: 0.3, 17: 0.25, 9: 0.4, 19: 0.75, 21: 0.05, 26: 0.4, 27: 0.15 }) },
+    { name: 'HARD BRAIN', kp: sdp({ 25: 0.95, 24: 0.9, 6: 0.85, 14: 0.5, 22: 0.6, 27: 0.25 }) },
   ],
   TAURUS: [
     { name: 'TAURUS ROAR', kp: [0.5 / 9, 0.35, 0.5, 0.3, 0.25, 0.78, 0.55, 0] },
