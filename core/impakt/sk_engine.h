@@ -13,6 +13,8 @@
 #include "sk_halo.h"
 #include "sk_choir.h"
 #include "sk_eprom.h"
+#include "sk_west.h"        // (0.11.0) WEST
+#include "sk_spring.h"
 
 namespace sk {
 
@@ -152,6 +154,9 @@ enum Param {
     P_M4TY, P_M4X1, P_M4X2, P_M4AM, P_M4D2, P_M4A2, P_M4D3, P_M4A3, P_M4D4, P_M4A4,
     NUM_PARAMS
 };
+// (0.11.0, IMPAKT's) the side places: S1 .. S35, then S36 .. S70 (WEST's panel)
+enum { NUM_SIDES_A = P_S35 - P_S1 + 1, NUM_SIDES_K = NUM_SIDES_A + (P_S70 - P_S36 + 1) };
+inline int  sideParam (int q) { return q < NUM_SIDES_A ? P_S1 + q : P_S36 + (q - NUM_SIDES_A); }
 enum { WTF_LIVE = 0, WTF_LOOMND = 1, WTF_LFO = 2, WTF_MODES = 3, WTF_LENS = 13, WTF_WAVES = 8, WTF_SYNCS = 14, WTF_TRIGS = 3 };
 static const int WTF_LEN[WTF_LENS] = { 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 64 };
 static const int WTF_SYNC[WTF_SYNCS] = { 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128, 256 };
@@ -203,6 +208,10 @@ struct Voice
     float hx[12];
     float penv, menv, cenv, ienv;
     float acI1, acI2;
+    // (0.11.0) WEST (sk_west.cpp, unchanged): its state; a key held (hold), let go (gateShut)
+    int   hold, gateShut;
+    int   padHeld, sus;             // (WEST: held by its key, or until the next trig: an endless pulser, a drone)
+    WestState ws;
 };
 
 // ---- a track: the fields they use
@@ -220,6 +229,8 @@ struct Track
     int   chordRoot;
     int   cvOn;
     float cvMix, cvQuiet;
+    int   wsNext;                   // (0.11.0) WEST: the step its sequence plays next
+    float wsShake;                  // WEST: its spring knocked by a trig
 };
 
 // the scale quantiser (IMPAKT sk_vintage.cpp)
@@ -270,6 +281,14 @@ public:
     void syrawRender (Voice& v, const float* P, float tuneSt, int n, float* out);
     void hexTrigger (Voice& v, const float* P);
     void hexRender (Voice& v, const float* P, float tuneRaw, u32 qm, int n, float* out);
+    // (0.11.0) WEST (sk_west.cpp, unchanged): its voice, its spring on the track, the screen; a trig from a key (padHit),
+    // a step's length in samples (KOLLEKTIV's tracks: one speed)
+    int  padHit = 0;
+    double samplesPerStep (const Track&) const { return (double) sr * 60.0 / (double) bpm / 4.0; }
+    void westTrigger (Voice& v, const float* P);
+    void westRender (Voice& v, const float* P, float tuneSt, int n, float* out);
+    void westSpace (Track& t, int ti, const float* P, float* out, float* side, int n);
+    void westInfo (int ti, float* out);
     // the VERB network
     void fxSetup (FxState& f, int m);
     void fxVerb (FxState& f, const float* P, const float* xL, const float* xR, const float* g, float* wL, float* wR, int n);

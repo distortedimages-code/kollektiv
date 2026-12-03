@@ -49,7 +49,7 @@ const S = {
 };
 const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
 if (/[?&]local\b/.test(location.search)) window.__kv = { S, get slotOf() { return slotOf; } };   // (local tests)
-const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO', '909': '909' };
+const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO', '909': '909', WEST: 'WST' };
 const tr = () => S.p.tracks[S.sel];
 const mach = () => machineOf(tr().m);
 const isKit = (t = tr()) => (t.m === 'REPLIK8' && t.kp[15] >= 0.5) || !!machineOf(t.m).kit;   // (0.10.0: the 909's pads)

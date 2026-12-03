@@ -46,6 +46,7 @@ enum { NT = 8, CH = 32, KP = 48, MAXQ = 128, NUM_FTYPES_K = 4 };     // (0.10.0:
 enum Machine { KM_EPROM = 0, KM_HALO, KM_CHOIR, KM_TAURUS, KM_MUTANT, KM_REPLIK,
                KM_SYRAW, KM_HEXBD, KM_HEXSD, KM_HEXTM, KM_JUNO,          // (0.2.0)
                KM_V909,                                                    // (0.10.0) 909·OVR
+               KM_WEST,                                                    // (0.11.0) IMPAKT's WEST, on macros
                KM_COUNT };
 // the strip
 enum Strip { S_CUT = 0, S_RES, S_FTYP, S_DRV, S_VOL, S_PAN, S_DLY, S_REV, S_DUCK, S_MUTE, S_QUANT,
@@ -988,15 +989,16 @@ inline int impMachine (int km)
         case KM_HEXBD: return sk::M_HEXBD;
         case KM_HEXSD: return sk::M_HEXSD;
         case KM_HEXTM: return sk::M_HEXTM;
+        case KM_WEST:  return sk::M_WEST;
         default:       return sk::M_CHOIR;
     }
 }
-inline bool isImp (int km) { return km == KM_EPROM || km == KM_HALO || km == KM_CHOIR || km == KM_SYRAW || km == KM_HEXBD || km == KM_HEXSD || km == KM_HEXTM; }
+inline bool isImp (int km) { return km == KM_EPROM || km == KM_HALO || km == KM_CHOIR || km == KM_SYRAW || km == KM_HEXBD || km == KM_HEXSD || km == KM_HEXTM || km == KM_WEST; }
 inline bool isHex (int m) { return m == sk::M_HEXBD || m == sk::M_HEXSD || m == sk::M_HEXTM; }
 // the MIDI note an IMPAKT machine plays at its own pitch (TUNE at 12 o'clock): EPROM and SY·RAW at C2, HALO at C3,
 // CHOIR at C4; the HEX drums at "60": the page sends them their scale's degrees over 60, the root left out (a kick in
 // A minor is not tuned up a sixth), and the voice pulls itself into the scale from its own pitch
-inline float impBase (int m) { return (m == sk::M_EPROM || m == sk::M_SY_RAW) ? 36.0f : m == sk::M_HALO ? 48.0f : 60.0f; }
+inline float impBase (int m) { return (m == sk::M_EPROM || m == sk::M_SY_RAW) ? 36.0f : (m == sk::M_HALO || m == sk::M_WEST) ? 48.0f : 60.0f; }
 
 // a fresh IMPAKT track's settings (IMPAKT sk_engine.cpp defaultTrack, the parts these machines and their screens read)
 void impDefaults (sk::Track& t, int m)
@@ -1077,6 +1079,7 @@ void spreadSide (KTrack& k, int t, const float* x, float* y, int n, float g0, fl
     if (pk < 1e-6f && mx < 1e-7f) k.spRun = 0;          // (its echoes gone: at rest until the next sound)
 }
 
+void westDefaults (int t);            // (0.11.0, below)
 void setMachine (int t, int km)
 {
     KTrack& k = T[t];
@@ -1090,6 +1093,7 @@ void setMachine (int t, int km)
     for (auto& v : k.ju.v) v.active = 0;
     for (auto& v : k.gr.v) v.active = 0;
     if (km == KM_V909 && k.machine != KM_V909) v9Init (k.v9);
+    if (km == KM_WEST && k.machine != KM_WEST) { westDefaults (t); E.tr[t].wsNext = 0; E.tr[t].wsShake = 0.0f; }
     // (0.3.0) another machine: its own settings start from nothing (the page sends them all), not the last one's
     if (km != k.machine) std::memset (k.kp, 0, sizeof (k.kp));
     k.machine = km;
@@ -1136,6 +1140,80 @@ void voiceFilter (KTrack& k, int j, const float* P, float* x, int n)
     }
 }
 
+// ---- (0.11.0) WEST on macros. IMPAKT's WEST (EaseLFO's whole panel, its pulser, its sequencer, BYOD's spring:
+// sixty-odd settings) played from eight macros, each moving several of them, and a VOICE page of the few that are
+// choices rather than amounts. The rest at IMPAKT's own defaults (its MACH table: d, sd)
+const float WS_SD[70] = { 0, 0.25f, 0, 0.15f, 0.65f, 0.3f, 0.25f,  2.5f / 3, 0.5f / 3, 0.25f, 0.5f, 0.6f, 0, 0,  16.5f / 17, 0.5f, 0.6f, 0, 1, 0, 0,
+    0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.9f, 0.125f,  0.125f, 0, 0, 0, 0.125f, 0.15f, 0.45f,
+    0.5f / 3, 0.25f, 0.0625f, 0.5f, 1.5f / 8, 1.5f / 8, 0.0625f, 0.5f,  2.5f / 3, 1.5f / 6, 1.5f / 3, 1, 1.5f / 3, 0.125f, 0.5f / 32,
+    0, 1.5f / 8, 1, 0.5f / 3, 0.5f / 3, 0, 1.5f / 8, 1, 0.70710678f,  0.0625f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0, 0, 0, 0, 0 };
+inline float& wsq (float* p, int q) { return p[sk::sideParam (q)]; }
+void westDefaults (int t)
+{
+    float* p = E.tr[t].p;
+    p[sk::P_TUNE] = 0.5f; p[sk::P_DEC] = 0.4f;
+    p[sk::P_A] = 0.15f; p[sk::P_B] = 0.5f; p[sk::P_C] = 0.2f; p[sk::P_D] = 5.5f / 16.0f; p[sk::P_E] = 0.5f / 11.0f; p[sk::P_F] = 1.5f / 7.0f;
+    for (int q = 0; q < 67; ++q) wsq (p, q) = WS_SD[q];
+    p[sk::P_ECRV] = 1.0f;
+    for (int i = 0; i < sk::NUM_PARAMS; ++i) ipB[t][i] = p[i];
+}
+// RATIO's walk from the harmonic to the metallic (WEST's 16 ratios, as indexes)
+const int WS_RAT_WALK[16] = { 3, 7, 1, 10, 12, 6, 2, 4, 11, 14, 5, 8, 9, 13, 15, 0 };
+// the five stages of STAGES: a contour, in semitones (WEST's sequence goes to the pitch, +-12)
+const float WS_CONTOUR[5] = { 0.0f, 7.0f, 3.0f, 10.0f, 5.0f };
+void westMacros (int t)
+{
+    const float* m = T[t].kp;
+    float* p = E.tr[t].p;
+    auto st = [] (int i, int n) { return ((float) i + 0.5f) / (float) n; };
+    const float fold = m[0], ring = m[1], ratio = m[2], body = m[3], bounce = m[4], stages = m[5], chaos = m[6], space = m[7];
+    // FOLD: the folder's drive, the blend to the other wave as it goes far, the warmth leaving, the velocity's say
+    p[sk::P_A] = 0.03f + 0.9f * fold;
+    wsq (p, 0) = fold > 0.6f ? (fold - 0.6f) * 1.4f : 0.0f;
+    wsq (p, 6) = 0.45f * (1.0f - fold);
+    wsq (p, 5) = 0.25f + 0.45f * fold;
+    // RING: the index, the mod osc on the timbre, the envelope on the index
+    p[sk::P_C] = ring * sk::sqrtf_ (ring) * 0.95f;
+    wsq (p, 12) = 0.45f * ring;
+    wsq (p, 11) = 0.5f + 0.4f * ring;
+    // RATIO: harmonic ratios first, then the bars' and bells', the mod osc a little off as it goes
+    p[sk::P_D] = st (WS_RAT_WALK[sk::idxOf (ratio, 16)], 16);
+    wsq (p, 10) = 0.5f + 0.08f * ratio * ratio;
+    // BODY: a pluck to a bloom: the decay, the attack and the sustain coming in, gate 1 ringing (RESO) past halfway
+    p[sk::P_DEC] = 0.12f + 0.78f * body;
+    wsq (p, 30) = body > 0.6f ? (body - 0.6f) * 1.2f : 0.0f;
+    wsq (p, 31) = 0.4f * body * body;
+    wsq (p, 28) = body > 0.5f ? st (1, 4) : st (0, 4);
+    wsq (p, 29) = body > 0.5f ? 0.15f + 0.6f * (body - 0.5f) : 0.0f;
+    // BOUNCE: the pulser: off, then faster and longer bursts that bounce closer and fade (a ball let fall)
+    if (bounce < 0.04f) { p[sk::P_E] = st (0, 11); }
+    else
+    {
+        p[sk::P_E] = st (sk::mini (10, 3 + (int) (bounce * 5.0f)), 11);
+        wsq (p, 14) = st (sk::mini (15, 1 + (int) (bounce * 11.0f)), 17);
+        wsq (p, 15) = 0.5f + 0.45f * bounce;
+        wsq (p, 16) = 0.55f + 0.35f * bounce;
+        wsq (p, 18) = 1.0f - 0.35f * sk::maxf (0.0f, bounce - 0.7f) / 0.3f;
+    }
+    // STAGES: the five stages on the pitch, a contour that grows from nothing to an octave's span
+    wsq (p, 27) = st (0, 4); wsq (p, 26) = 0.9f;
+    for (int i = 0; i < 5; ++i) wsq (p, 21 + i) = 0.5f + (WS_CONTOUR[i] * stages * (i == 0 ? 0.0f : 1.0f)) / 24.0f;
+    wsq (p, 48) = st (0, 4);
+    // CHAOS: random timbres, a loose pulser, the pitch wandering, the mod osc set free, the spring's delays wandering
+    wsq (p, 20) = 0.6f * chaos; wsq (p, 19) = 0.4f * chaos; wsq (p, 3) = 0.12f + 0.45f * chaos;
+    wsq (p, 9) = chaos > 0.75f ? st (1, 2) : st (0, 2);
+    wsq (p, 65) = chaos;
+    // SPACE: the spring: its share, its size and decay, darker as it grows, knocked by the hits past halfway
+    wsq (p, 33) = 0.65f * space; wsq (p, 61) = 0.3f + 0.6f * space; wsq (p, 34) = 0.3f + 0.6f * space;
+    wsq (p, 64) = 0.6f - 0.3f * space; wsq (p, 66) = sk::maxf (0.0f, space - 0.4f) * 0.8f;
+    // VOICE: TUNE, SYMMETRY, the other wave, the folder, the mod wave, GLIDE, LAYER (gate 2's mod osc), DRONE (gate 1 open)
+    p[sk::P_TUNE] = m[8]; p[sk::P_B] = m[9];
+    wsq (p, 35) = st (sk::idxOf (m[10], 3), 3); wsq (p, 1) = st (sk::idxOf (m[11], 2), 2); wsq (p, 7) = st (sk::idxOf (m[12], 3), 3);
+    wsq (p, 2) = m[13];
+    wsq (p, 13) = m[14]; wsq (p, 54) = st (0, 3); wsq (p, 53) = st (0, 3);
+    wsq (p, 50) = 0.6f * m[15];
+}
+
 // ---- IMPAKT's machines: a note (IMPAKT's startVoice, without its locks, modulators and draws)
 void impNoteOn (int t, int midi, float vel, float holdSec, int pad)
 {
@@ -1148,7 +1226,7 @@ void impNoteOn (int t, int midi, float vel, float holdSec, int pad)
     const float base = impBase (m);
     const float note = (float) midi - base;
     Voice& old = tk.voice[tk.cur];
-    const bool reuse = (m == M_HALO || m == M_CHOIR) && old.active && old.machine == m && ! k.choking[tk.cur];
+    const bool reuse = (m == M_HALO || m == M_CHOIR || m == M_WEST) && old.active && old.machine == m && ! k.choking[tk.cur];
     if (! reuse)
     {
         if (old.active) k.choking[tk.cur] = 1;
@@ -1159,7 +1237,7 @@ void impNoteOn (int t, int midi, float vel, float holdSec, int pad)
     v.ti = t;
     // the hold (IMPAKT's holdSetup): DEC at its top holds EPROM while its gate is open; a key held holds them all
     const bool hold = (m == M_EPROM || m == M_SY_RAW) && P[P_DEC] >= DEC_HOLD;
-    const bool padHeld = pad && (hold || m == M_HALO || m == M_CHOIR);
+    const bool padHeld = pad && (hold || m == M_HALO || m == M_CHOIR || m == M_WEST);
     v.hrel = hold ? decayCoef (HOLD_REL, SR) : 0.0f;
     if (padHeld) holdSec = HOLD_OPEN;
     v.quant = k.st[S_QUANT] >= 0.5f;
@@ -1178,6 +1256,7 @@ void impNoteOn (int t, int midi, float vel, float holdSec, int pad)
         k.vf[vi].reset(); k.vfOn[vi] = 0; k.vfLast[vi] = -1.0f;
     }
     k.vfenv[vi] = 1.0f;
+    v.hold = padHeld ? 1 : 0; v.gateShut = 0;            // (0.11.0: WEST's sustain holds while the key does)
     switch (m)
     {
         case M_EPROM: E.epromTrigger (v, P); v.aHoldLeft = holdSec * SR; break;
@@ -1185,6 +1264,7 @@ void impNoteOn (int t, int midi, float vel, float holdSec, int pad)
         case M_CHOIR: E.choirTrigger (v, P); break;
         case M_SY_RAW: for (int q = 3; q < 7; ++q) v.ph[q] = v.rng.uni(); break;        // (IMPAKT's trigger)
         case M_HEXBD: case M_HEXSD: case M_HEXTM: E.hexTrigger (v, P); v.aHoldLeft = 0.0f; break;   // (one-shots)
+        case M_WEST: v.padHeld = v.sus = 0; E.padHit = pad ? 1 : 0; E.westTrigger (v, P); E.padHit = 0; break;
         default: break;
     }
     k.hits++;
@@ -1203,6 +1283,7 @@ void impNoteOff (int t, int midi)
         if (! v.active || v.holdSec < HOLD_OPEN - 1.0f || std::fabs (v.note - note) > 0.5f) continue;
         if (v.machine == M_HALO) { if (v.hs.held) v.hs.holdLeft = 0.5f; v.holdSec = 0.0f; continue; }
         if (v.machine == M_CHOIR) { if (v.cs.held) v.cs.holdLeft = 0.5f; v.holdSec = 0.0f; continue; }
+        if (v.machine == M_WEST) { v.gateShut = 1; continue; }
         // (IMPAKT's letGo)
         v.aHoldLeft = 0.0f; if (v.astage == 1) v.astage = 2;
         v.hrel = decayCoef (HOLD_REL, SR); v.holdSec = 0.0f;
@@ -1234,6 +1315,7 @@ void impRender (int t, int n)
             case M_CHOIR: E.choirRender (v, P, tuneRaw, tuneSt, qm, n, buf); break;
             case M_SY_RAW: E.syrawRender (v, P, tuneSt, n, buf); break;
             case M_HEXBD: case M_HEXSD: case M_HEXTM: E.hexRender (v, P, tuneRaw, v.quant ? E.quantMask() : 0u, n, buf); break;
+            case M_WEST: E.westRender (v, P, tuneSt, n, buf); for (int i = 0; i < n; ++i) buf[i] *= 1.8f; break;   // (+5 dB: level with the others)
             default: for (int i = 0; i < n; ++i) buf[i] = 0.0f; break;
         }
         if (v.machine == M_SY_RAW || isHex (v.machine)) voiceFilter (k, j, P, buf, n);
@@ -1252,7 +1334,14 @@ void impRender (int t, int n)
     }
     // the track's own posts: CHOIR's SPACE (its reverb, the middle into the track, the sides apart), HALO's WIDE
     const int pm = machineOf (P[P_MACH]);
-    if (pm == M_CHOIR || tk.cvOn)
+    // (0.11.0) WEST's spring (in the track's FX memory, as CHOIR's SPACE: one or the other)
+    if (pm == M_WEST || (pm != M_CHOIR && tk.cvOn && E.fx[t].kind == WS_KIND))
+    {
+        for (int i = 0; i < n; ++i) cvSide[i] = 0.0f;
+        E.westSpace (tk, t, P, mid, cvSide, n);
+        if (tk.cvOn) for (int i = 0; i < n; ++i) side[i] += cvSide[i];
+    }
+    else if (pm == M_CHOIR || tk.cvOn)
     {
         E.choirSpace (tk, t, P, mid, cvSide, n);
         if (tk.cvOn) for (int i = 0; i < n; ++i) side[i] += cvSide[i];
@@ -1440,9 +1529,10 @@ void renderChunk (int n, float* L, float* R)
     {
         KTrack& k = T[t];
         for (int i = 0; i < n; ++i) { k.mid[i] = 0.0f; k.side[i] = 0.0f; }
+        if (k.machine == KM_WEST) westMacros (t);
         switch (k.machine)
         {
-            case KM_EPROM: case KM_HALO: case KM_CHOIR: case KM_SYRAW: case KM_HEXBD: case KM_HEXSD: case KM_HEXTM: impRender (t, n); break;
+            case KM_EPROM: case KM_HALO: case KM_CHOIR: case KM_SYRAW: case KM_HEXBD: case KM_HEXSD: case KM_HEXTM: case KM_WEST: impRender (t, n); break;
             case KM_JUNO: juRender (k.ju, k.kp, k.mid, k.side, n); break;
             case KM_V909: v9Render (k.v9, k.kp, k.mid, n, SR); break;
             case KM_TAURUS:
@@ -1796,6 +1886,7 @@ EXPORT(kv_track_info)  const float* kv_track_info (int t)
     }
     else if (k.machine == kv::KM_TAURUS) { INFO[4] = (float) k.tGate; INFO[5] = (float) k.tNote; }
     else if (k.machine == kv::KM_V909) { for (int q = 0; q < kv::V9_VOICES; ++q) INFO[4 + q] = k.v9.lvl[q]; }
+    else if (k.machine == kv::KM_WEST) { float w[sk::WS_INFO + 8]; kv::E.westInfo (t, w); for (int q = 0; q < 12; ++q) INFO[4 + q] = w[q]; }
     else if (k.machine == kv::KM_JUNO)
     {
         int n = 0;

@@ -231,6 +231,19 @@ MACHINES.push({ id: '909', name: '909·OVR', long: 'OVERVOLTED 909 · FM · AM F
     { id: 'VOLT', knobs: [v9('VOLTAGE', 40, v => (9 + v * 9).toFixed(1) + 'V'), v9('FB FM', 41, off(pct)), v9('FB AM', 42, off(pct)), v9('DYNAMICS', 43),
       v9('ACCENT', 44, off(pct)), v9('PUNCH', 45, off(pct)), v9('SATURATE', 46, off(pct)), v9('VOLUME', 47)] },
   ] });
+// (0.11.0) WEST: IMPAKT's west coast voice (EaseLFO's panel, its pulser, its five stages, BYOD's spring) on eight
+// macros (core kv_engine.cpp westMacros), and a page of its choices
+const WS_RATN = ['1', '2', '½', '3', '4', '1.5', '¾', '5/4', '3.5', '7', '√2', '1+√2', '2.76', '5.40', '8.93', '¼'];
+MACHINES.push({ id: 'WEST', name: 'WEST', long: 'WEST COAST · FOLDS · LOW-PASS GATE · SPRING', mono: true, base: 48, color: '#5fd0c0',
+  pages: [
+    { id: 'MACRO', knobs: [k('FOLD', 'kp', 0), k('RING', 'kp', 1), k('RATIO', 'kp', 2, v => WS_RATN[Math.min(15, Math.floor(v * 16))] + (v > 0.55 ? ' METAL' : '')),
+      k('BODY', 'kp', 3, v => v < 0.3 ? 'PLUCK ' + pct(v) : v > 0.7 ? 'BLOOM ' + pct(v) : pct(v)), k('BOUNCE', 'kp', 4, off(pct)), k('STAGES', 'kp', 5, off(pct)),
+      k('CHAOS', 'kp', 6, off(pct)), k('SPACE', 'kp', 7, off(pct))] },
+    { id: 'VOICE', knobs: [k('TUNE', 'kp', 8, tune, { bip: true }), k('SYMMETRY', 'kp', 9, bip(100), { bip: true }), k('WAVE', 'kp', 10, list(['TRI', 'SQR', 'SPIKE']), st(3)),
+      k('FOLDER', 'kp', 11, list(['SINE', 'CELL']), st(2)), k('MOD WAVE', 'kp', 12, list(['SAW', 'SQR', 'TRI']), st(3)), k('GLIDE', 'kp', 13, off(pct)),
+      k('LAYER', 'kp', 14, off(pct)), k('DRONE', 'kp', 15, off(pct))] },
+  ] });
+export const WEST_DEFAULT = [0.35, 0.3, 0.1, 0.3, 0, 0, 0.1, 0.25, 0.5, 0.5, 0.5 / 3, 0.25, 2.5 / 3, 0, 0, 0];
 export const V909_DEFAULT = [0.45, 0.5, 0.5, 0.5, 0.15, 0.1, 0.35, 0.8,  0.5, 0.5, 0.6, 0.45, 0.2, 0.15, 0.3, 0.7,
   0.5, 0.5, 0.5, 0.5, 0.4, 0.1, 0.3, 0.7,  0.3, 0.5, 0.5, 0.5, 0.35, 0.6, 0.6, 0.6,  0.5, 0.5, 0.5, 0.5, 0.5, 0.6, 0.35, 0.7,
   0.45, 0.15, 0.1, 0.6, 0.5, 0.4, 0.4, 0.75];
@@ -330,6 +343,7 @@ export function machineDefaults(id) {
   if (id === 'REPLIK8') return { ip: {}, kp: [0, 0.5, 0, 0, 0, 0, 0.98, 0, 0, 1, 0.1, 0.5, 0.3, 0, 0, 0, 0, 0, 0.3, 0, 0.625, 1, 0.08, 0.35, 0, 0.6, 0.45] };
   if (id === 'JUNO') return { ip: {}, kp: OWN_PRESETS.JUNO[0].kp.slice() };
   if (id === '909') return { ip: {}, kp: V909_DEFAULT.slice() };
+  if (id === 'WEST') return { ip: {}, kp: WEST_DEFAULT.slice() };
   return { ip: {}, kp: [] };
 }
 
@@ -344,6 +358,18 @@ export const OWN_PRESETS = {
     { name: 'GABBER', kp: v9p({ 0: 0.52, 1: 0.55, 3: 0.85, 4: 0.35, 5: 0.3, 6: 1, 40: 0.85, 41: 0.25, 45: 0.55, 46: 0.9, 47: 0.6 }) },
     { name: 'MELTDOWN', kp: v9p({ 4: 0.55, 5: 0.45, 12: 0.6, 13: 0.5, 21: 0.5, 40: 0.95, 41: 0.75, 42: 0.6, 46: 0.8, 28: 0.8, 47: 0.6 }) },
     { name: 'GHOST DYNAMICS', kp: v9p({ 43: 1, 44: 1, 45: 0.8, 40: 0.35, 41: 0.08, 42: 0.05, 11: 0.35, 10: 0.75 }) },
+  ],
+  // (0.11.0) WEST: 0 FOLD 1 RING 2 RATIO 3 BODY 4 BOUNCE 5 STAGES 6 CHAOS 7 SPACE · 8 TUNE 9 SYMMETRY 10 WAVE 11 FOLDER
+  // 12 MOD WAVE 13 GLIDE 14 LAYER 15 DRONE
+  WEST: [
+    { name: 'WOOD PLUCK', kp: [0.35, 0.3, 0.1, 0.3, 0, 0, 0.1, 0.25, 0.5, 0.5, 0.5 / 3, 0.25, 2.5 / 3, 0, 0, 0] },
+    { name: 'BONGO TALK', kp: [0.2, 0.55, 0.25, 0.12, 0, 0.35, 0.15, 0.2, 0.5, 0.55, 0.5 / 3, 0.25, 2.5 / 3, 0, 0, 0] },
+    { name: 'BOUNCING BALL', kp: [0.5, 0.35, 0.1, 0.22, 0.75, 0, 0.1, 0.4, 0.5, 0.5, 0.5 / 3, 0.25, 2.5 / 3, 0, 0, 0] },
+    { name: 'BAR BELLS', kp: [0.45, 0.7, 0.85, 0.5, 0, 0, 0.1, 0.6, 0.5, 0.5, 0.5 / 3, 0.75, 2.5 / 3, 0, 0.2, 0] },
+    { name: 'FIVE STEPS', kp: [0.4, 0.4, 0.3, 0.3, 0.3, 0.8, 0.3, 0.35, 0.5, 0.45, 0.5 / 3, 0.25, 2.5 / 3, 0.1, 0, 0] },
+    { name: 'CHAOS TOY', kp: [0.6, 0.6, 0.65, 0.25, 0.5, 0.4, 0.95, 0.7, 0.5, 0.6, 1.5 / 3, 0.75, 0.5 / 3, 0, 0.3, 0] },
+    { name: 'SPRING BLOOM', kp: [0.6, 0.25, 0.15, 0.95, 0, 0, 0.15, 0.85, 0.5, 0.5, 0.5 / 3, 0.25, 2.5 / 3, 0.3, 0.35, 0] },
+    { name: 'DRONE GATE', kp: [0.45, 0.45, 0.35, 0.8, 0.2, 0.3, 0.4, 0.7, 0.5, 0.5, 2.5 / 3, 0.25, 0.5 / 3, 0.2, 0.3, 0.4] },
   ],
   TAURUS: [
     { name: 'TAURUS ROAR', kp: [0.5 / 9, 0.35, 0.5, 0.3, 0.25, 0.78, 0.55, 0] },

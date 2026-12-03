@@ -53,7 +53,31 @@ export function drawMachine(S, mid, d, t) {
     case 'HEX·BD': case 'HEX·SD': case 'HEX·TM': return hex(S, d, t, W, H, lvl, mid);
     case 'JUNO': return juno(S, d, t, W, H, lvl);
     case '909': return v909(S, d, t, W, H, lvl);
+    case 'WEST': return west(S, d, t, W, H, lvl);
   }
+}
+
+// (0.11.0) WEST: its wave folding over itself as hard as the folder drives it, the vactrol's light (gate 1 lit by the
+// envelope), its five stages and the one playing, the pulser's hits
+function west(S, d, t, W, H, lvl) {
+  const info = d.info || [], kp = (d.track && d.track.kp) || [];
+  const on = info[4] > 0.5, light = Math.min(1, info[5] || 0), env = info[6] || 0, step = info[7] | 0, flash = info[8] || 9, drive = info[10] || 1, md = info[11] || 0;
+  const ww = Math.floor(W * 0.62), cy = Math.floor(H / 2) + 2, amp = (H / 2 - 5) * (0.35 + 0.65 * Math.min(1, env + 0.2));
+  let py = null;
+  for (let x = 0; x < ww; x++) {
+    const ph = x / ww * Math.PI * 4 + t * 2, s0 = Math.sin(ph + md * Math.sin(ph * 2.3)), y = Math.sin(s0 * Math.max(1, drive) * 0.9);
+    const yy = cy - y * amp * (on ? 1 : 0.4);
+    if (py !== null) S.line(x + 2, py, x + 3, yy, on ? (light > 0.4 ? AMBER2 : AMBER) : DIM); py = yy;
+  }
+  // the vactrol: a cell lit by the envelope
+  const vx = ww + 10, vy = 12;
+  S.frame(vx - 4, vy - 4, 9, 9, DIM);
+  if (light > 0.02) S.rect(vx - 2, vy - 2, 5, 5, light > 0.6 ? AMBER2 : light > 0.25 ? AMBER : DIM);
+  // the five stages, the one playing
+  for (let i = 0; i < 5; i++) { const v = (kp[5] || 0) * [0, 7, 3, 10, 5][i] / 10; S.rect(vx + 8 + i * 4, H - 6 - Math.round(v * 8), 3, Math.max(1, Math.round(v * 8)), i === step % 5 && on ? RED : DIM); }
+  // the pulser: a flash at each hit
+  if (flash < 0.06) S.rect(vx + 8, vy - 3, 18, 2, RED);
+  S.text(on ? 'PING' : 'WEST', vx + 16, vy + 4, on ? AMBER : DIM, 1, 'center');
 }
 
 // (0.10.0) 909·OVR: its twelve voices as the original's row of keys, each lit as it sounds, and the supply's needle
@@ -449,6 +473,11 @@ export function drawTile(S, mid, t, on, lvl = 0) {
     }
     case 'JUNO': {
       for (let i = 0; i < 6; i++) { const v = (Math.sin(t * 1.5 + i * 0.9) + 1) * 0.5; S.rect(cx - 12 + i * 4, cy - 6, 1, 12, DIM); S.rect(cx - 13 + i * 4, cy + 5 - Math.round(v * 10), 3, 2, i % 2 ? AMBER2 : col); }
+      break;
+    }
+    case 'WEST': {
+      let px = null, py = null;
+      for (let i = 0; i < 26; i++) { const ph = i / 26 * Math.PI * 4 + t * 2, y = Math.sin(Math.sin(ph) * (2 + Math.sin(t) * 1.5)); const x = cx - 13 + i, yy = cy - y * 6; if (px !== null) S.line(px, py, x, yy, i % 2 ? DIM : col); px = x; py = yy; }
       break;
     }
     case '909': {
