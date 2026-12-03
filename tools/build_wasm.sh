@@ -8,11 +8,13 @@ S=${WASI_SYSROOT:-/home/claude/toolchain/wasi-sysroot}
 RT=${WASI_RT:-/home/claude/toolchain/rt/libclang_rt.builtins-wasm32.a}
 OUT=build/wasm
 rm -rf "$OUT"; mkdir -p "$OUT"
-CXXF="--target=wasm32-wasi --sysroot=$S -O3 -fno-exceptions -fno-rtti -msimd128 -mnontrapping-fptoint -msign-ext -mbulk-memory -ffast-math -fno-finite-math-only -std=c++17 -Icore -Icore/impakt -Icore/replik8 -Icore/mifm1 -Wno-unknown-pragmas"
+CXXF="--target=wasm32-wasi --sysroot=$S -O3 -fno-exceptions -fno-rtti -msimd128 -mnontrapping-fptoint -msign-ext -mbulk-memory -ffast-math -fno-finite-math-only -std=c++17 -Icore -Icore/impakt -Icore/replik8 -Icore/mifm1 -Icore/mi -DTEST -Wno-unknown-pragmas"
 for f in core/kv_engine.cpp core/impakt/sk_eprom.cpp core/impakt/sk_halo.cpp core/impakt/sk_choir.cpp core/impakt/kv_impakt.cpp core/impakt/sk_kit.cpp \
          core/impakt/sk_master.cpp \
          core/replik8/Polyphase.cpp core/replik8/Oversampler.cpp core/replik8/VAFilter.cpp core/replik8/Cube.cpp core/replik8/Limiter.cpp \
-         core/mifm1/mi_taurus.cc; do
+         core/mifm1/mi_taurus.cc \
+         core/kv_fx.cpp core/kv_warps.cpp core/mi/warps/dsp/modulator.cc core/mi/warps/dsp/oscillator.cc core/mi/warps/resources.cc \
+         core/mi/stmlib/dsp/units.cc core/mi/stmlib/utils/random.cc; do
     o="$OUT/$(basename "$f").o"
     clang++ $CXXF -c "$f" -o "$o"
 done

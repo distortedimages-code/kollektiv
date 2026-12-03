@@ -30,6 +30,7 @@
 #include "Oversampler.h"
 #include "Polyphase.h"
 #include "Limiter.h"
+#include "kv_fx.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -44,7 +45,9 @@ enum Machine { KM_EPROM = 0, KM_HALO, KM_CHOIR, KM_TAURUS, KM_MUTANT, KM_REPLIK,
                KM_SYRAW, KM_HEXBD, KM_HEXSD, KM_HEXTM, KM_JUNO,          // (0.2.0)
                KM_COUNT };
 // the strip
-enum Strip { S_CUT = 0, S_RES, S_FTYP, S_DRV, S_VOL, S_PAN, S_DLY, S_REV, S_DUCK, S_MUTE, S_QUANT, S_COUNT };
+enum Strip { S_CUT = 0, S_RES, S_FTYP, S_DRV, S_VOL, S_PAN, S_DLY, S_REV, S_DUCK, S_MUTE, S_QUANT,
+             S_SPREAD,                                                    // (0.7.0) MIFM1's SPREAD
+             S_COUNT };
 // the project's settings
 enum Global {
     G_BPM = 0, G_SWING,
@@ -819,8 +822,15 @@ struct KTrack
     int   hits = 0;                 // a count of the notes it played (the screen's flashes)
     float duckG = 1.0f;
     float mid[CH], side[CH];
+    // (0.7.0) the FX chain (kv_fx.cpp), its settings; the note it plays (WARP's oscillator, BITS' clock); a track
+    // heard only through another's WARP fades out (eatG)
+    TrackFx* fx = nullptr; float fxp[FX_N]; float lastMidi = 48.0f, eatG = 1.0f;
+    // (0.7.0) SPREAD (MIFM1's): its highs' filters, its delay and two all-passes, the knob glided, running
+    float spH1[2], spH2[2]; float spLine[832], spAp1[200], spAp2[264]; int spAt[3]; float spS = 0.0f; int spRun = 0;
 };
 KTrack T[NT];
+float dryMid[NT][CH];                // (0.7.0) the machines as they sounded before their strips: WARP's modulators
+double songPos16 = 0.0;              // (0.7.0) where the song is, in 16ths (the worklet's clock, each chunk)
 float busL[CH], busR[CH], dlyIn[CH * 2], revInL[CH], revInR[CH];
 float outL[4096], outR[4096];
 
@@ -875,6 +885,55 @@ void stripDefaults (KTrack& k)
 {
     k.st[S_CUT] = 1.0f; k.st[S_RES] = 0.1f; k.st[S_FTYP] = 0.0f; k.st[S_DRV] = 0.0f; k.st[S_VOL] = 0.8f; k.st[S_PAN] = 0.5f;
     k.st[S_DLY] = 0.0f; k.st[S_REV] = 0.0f; k.st[S_DUCK] = 0.0f; k.st[S_MUTE] = 0.0f; k.st[S_QUANT] = 1.0f;
+    k.st[S_SPREAD] = 0.0f;
+}
+// the FX a new track has: all off, at their middles (kv_fx.h)
+void fxDefaults (float* p)
+{
+    for (int i = 0; i < FX_N; ++i) p[i] = 0.0f;
+    p[FW_TIMB] = 0.5f; p[FW_DRVA] = 0.5f; p[FW_DRVB] = 0.5f; p[FW_PITCH] = 0.5f; p[FW_MIX] = 1.0f;
+    p[FB_BAND] = 0.5f; p[FB_MIX] = 1.0f;
+    p[FG_SIZE] = 2.5f / 6.0f; p[FG_BEND] = 0.5f; p[FG_MIX] = 1.0f;
+    p[FD_DRIVE] = 0.4f; p[FD_BIAS] = 0.5f; p[FD_TONE] = 0.5f; p[FD_LOWS] = 0.4f; p[FD_MIX] = 1.0f; p[FD_LEVEL] = 0.5f;
+}
+
+// ---- (0.7.0) SPREAD (MIFM1 0.16.19, the mixer's): a side made from the track itself, added to the left and taken from
+// the right (complementary combs: Lauridsen's pseudo-stereo, 1954; the side diffused through all-pass filters, as
+// Orban's and Polyverse's Wider do). The track's highs (above 150 Hz: two Butterworth high-passes, Linkwitz-Riley's
+// 24 dB/oct), delayed 8 to 19 ms, then through two of Schroeder's all-passes (a short, dense run of echoes, its combs
+// irregular, never a flanger's teeth), each track its own lengths (two tracks spread never comb alike). Left plus
+// right is the track as it was, its lows the same on both sides: summed to mono (a club's bass, a phone), nothing
+// cancels, nothing combs. The side at the middle's gain on the quieter side (hard to one side, a point stays a point)
+const int SP_LEN[NT] = { 353, 419, 487, 557, 613, 683, 751, 827 };
+const int SP_AP[NT][2] = { { 113, 181 }, { 127, 199 }, { 139, 211 }, { 151, 223 }, { 163, 233 }, { 173, 241 }, { 191, 257 }, { 197, 263 } };
+void spreadSide (KTrack& k, int t, const float* x, float* y, int n, float g0, float g1)
+{
+    const int len = SP_LEN[t], m1 = SP_AP[t][0], m2 = SP_AP[t][1];
+    float pk = 0.0f;
+    for (int i = 0; i < n; ++i) pk = std::fmax (pk, std::fabs (x[i]));
+    if (! k.spRun)
+    {
+        if (pk < 1e-6f) { for (int i = 0; i < n; ++i) y[i] = 0.0f; return; }
+        std::memset (k.spLine, 0, sizeof (k.spLine)); std::memset (k.spAp1, 0, sizeof (k.spAp1)); std::memset (k.spAp2, 0, sizeof (k.spAp2));
+        k.spH1[0] = k.spH1[1] = k.spH2[0] = k.spH2[1] = 0.0f; k.spAt[0] = k.spAt[1] = k.spAt[2] = 0; k.spRun = 1;
+    }
+    const float gg = sk::tanpi (150.0f / SR), kk = 1.41421356f, a1 = 1.0f / (1.0f + gg * (gg + kk)), a2 = gg * a1, a3 = gg * a2;
+    auto hp = [&] (float* z, float v) { const float v3 = v - z[1], b1 = a1 * z[0] + a2 * v3, l2 = z[1] + a2 * z[0] + a3 * v3; z[0] = 2.0f * b1 - z[0]; z[1] = 2.0f * l2 - z[1]; return v - kk * b1 - l2; };
+    int at = k.spAt[0], i1 = k.spAt[1], i2 = k.spAt[2];
+    const float G = 0.6f;
+    float mx = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        const float hi = hp (k.spH2, hp (k.spH1, x[i]));
+        float d = k.spLine[at]; k.spLine[at] = hi; if (++at == len) at = 0;
+        float w = d + G * k.spAp1[i1]; d = k.spAp1[i1] - G * w; k.spAp1[i1] = w; if (++i1 == m1) i1 = 0;
+        w = d + G * k.spAp2[i2]; d = k.spAp2[i2] - G * w; k.spAp2[i2] = w; if (++i2 == m2) i2 = 0;
+        y[i] = d * (g0 + (g1 - g0) * (float) (i + 1) / (float) n);
+        mx = std::fmax (mx, std::fabs (w));
+    }
+    k.spAt[0] = at; k.spAt[1] = i1; k.spAt[2] = i2;
+    for (int j = 0; j < 2; ++j) { if (std::fabs (k.spH1[j]) < 1e-20f) k.spH1[j] = 0.0f; if (std::fabs (k.spH2[j]) < 1e-20f) k.spH2[j] = 0.0f; }
+    if (pk < 1e-6f && mx < 1e-7f) k.spRun = 0;          // (its echoes gone: at rest until the next sound)
 }
 
 void setMachine (int t, int km)
@@ -1076,6 +1135,7 @@ void noteOn (int t, int midi, float vel, float holdSec, int pad)
         const u32 qm = E.quantMask();
         if (qm && qm != 0xFFFu) midi = (int) std::lround ((float) midi + sk::qPitch (0.0f, mtof ((float) midi), qm));
     }
+    k.lastMidi = (float) midi;
     if (k.machine == KM_TAURUS)
     {
         taurus_set (t, (float) midi, k.kp);
@@ -1255,6 +1315,18 @@ void renderChunk (int n, float* L, float* R)
             impRender (t, n);
         }
     }
+    // (0.7.0) the machines as they sound now, for WARP; the tracks another's WARP eats
+    int eat[NT] = { 0 };
+    for (int t = 0; t < NT; ++t)
+    {
+        std::memcpy (dryMid[t], T[t].mid, sizeof (float) * (size_t) n);
+        const int m = fxWarpTrack (T[t].fxp);
+        if (m >= 0 && m != t && fxWarpEats (T[t].fxp) && T[t].fxp[FW_MIX] > 0.01f) eat[m] = 1;
+    }
+    FxCtx fctx;
+    fctx.sr = SR; fctx.spb = 60.0f / std::fmax (G[G_BPM], 20.0f) * SR * 0.25f; fctx.pos16 = songPos16; fctx.playing = playing;
+    float* dryp[NT]; for (int t = 0; t < NT; ++t) dryp[t] = dryMid[t];
+    fctx.dry = dryp;
     // the duck's envelope (from the source's dry sound)
     if (dsrc >= 0)
     {
@@ -1280,6 +1352,8 @@ void renderChunk (int n, float* L, float* R)
     {
         KTrack& k = T[t];
         float* mid = k.mid; float* side = k.side;
+        // (0.7.0) the FX chain: WARP, BITS, GLITCH, DIRT
+        fxProcess (k.fx, k.fxp, k.lastMidi, mid, side, n, fctx);
         // the filter (IMPAKT's MS-20 model): LP / BP / HP; wide open, out of the way
         const int ft = (int) clampf (k.st[S_FTYP] * 3.0f, 0.0f, 2.0f);
         const float cut = k.st[S_CUT], res = k.st[S_RES];
@@ -1320,15 +1394,29 @@ void renderChunk (int n, float* L, float* R)
         const float vol = k.st[S_VOL] * k.st[S_VOL] * 1.25f * mute;
         const float duck = (dsrc >= 0 && t != dsrc) ? 1.0f - k.st[S_DUCK] * duckEnv * 0.94f : 1.0f;
         if (k.volS < 0.0f) k.volS = vol;
-        const float v0 = k.volS * k.duckG, v1 = vol * duck;
+        // (0.7.0) eaten by another's WARP: faded out (heard through it)
+        const float eg0 = k.eatG, eg1 = eat[t] ? 0.0f : 1.0f;
+        k.eatG = eg0 + (eg1 - eg0) * 0.12f;
+        const float v0 = k.volS * k.duckG * eg0, v1 = vol * duck * k.eatG;
         const float p0 = k.panS, p1 = k.st[S_PAN];
+        // (0.7.0) SPREAD: its side from the track's highs (the knob eased: its first half the most of the width)
+        float sp[CH];
+        const float spW = k.st[S_SPREAD];
+        const float spS0 = k.spS;
+        k.spS += (spW - k.spS) * 0.3f; if (k.spS < 1e-4f && spW <= 0.0f) k.spS = 0.0f;
+        const bool spOn = k.spS > 0.0f || spS0 > 0.0f || k.spRun;
+        if (spOn)
+        {
+            auto wid = [] (float w) { w = clampf (w, 0.0f, 1.0f); return 0.8f * w * (2.0f - w); };
+            spreadSide (k, t, mid, sp, n, wid (spS0), wid (k.spS));
+        }
         float pk = 0.0f;
         for (int i = 0; i < n; ++i)
         {
             const float u = (float) (i + 1) / (float) n;
             const float g = v0 + (v1 - v0) * u, pn = p0 + (p1 - p0) * u;
             const float gl = std::cos (pn * 1.5707963f) * 1.41421f, gr = std::sin (pn * 1.5707963f) * 1.41421f;
-            const float m = mid[i] * g, sd = side[i] * g;
+            const float m = mid[i] * g, sd = (side[i] + (spOn ? sp[i] * std::fmin (gl, gr) : 0.0f)) * g;
             const float l = m * gl + sd, r = m * gr - sd;
             L[i] += l; R[i] += r;
             dlyIn[2 * i] += l * k.st[S_DLY]; dlyIn[2 * i + 1] += r * k.st[S_DLY];
@@ -1390,6 +1478,9 @@ void init (float sr)
         }
         std::memset (k.ju.cho, 0, sizeof (k.ju.cho));
         k.machine = KM_EPROM;
+        if (! k.fx) k.fx = fxNew (sr, t);
+        fxDefaults (k.fxp);
+        k.lastMidi = 48.0f; k.eatG = 1.0f; k.spRun = 0; k.spS = 0.0f;
     }
     taurus_init();
     // the sends, the master
@@ -1442,6 +1533,10 @@ EXPORT(kv_set_ip)      void   kv_set_ip (int t, int p, float v)      { if (t >= 
 EXPORT(kv_get_ip)      float  kv_get_ip (int t, int p)               { return (t >= 0 && t < kv::NT && p >= 0 && p < sk::NUM_PARAMS) ? kv::E.tr[t].p[p] : 0.0f; }
 EXPORT(kv_set_kp)      void   kv_set_kp (int t, int k, float v)      { if (t >= 0 && t < kv::NT && k >= 0 && k < kv::KP) kv::T[t].kp[k] = kv::clampf (v, 0.0f, 1.0f); }
 EXPORT(kv_set_st)      void   kv_set_st (int t, int s, float v)      { if (t >= 0 && t < kv::NT && s >= 0 && s < kv::S_COUNT) kv::T[t].st[s] = kv::clampf (v, 0.0f, 1.0f); }
+EXPORT(kv_set_fx)      void   kv_set_fx (int t, int k, float v)      { if (t >= 0 && t < kv::NT && k >= 0 && k < kv::FX_N) kv::T[t].fxp[k] = kv::clampf (v, 0.0f, 1.0f); }
+EXPORT(kv_set_pos)     void   kv_set_pos (double p)                  { kv::songPos16 = p; }
+static float FXINFO[8];
+EXPORT(kv_fx_info)     const float* kv_fx_info (int t)               { if (t >= 0 && t < kv::NT) kv::fxInfo (kv::T[t].fx, FXINFO); return FXINFO; }
 EXPORT(kv_set_g)       void   kv_set_g (int g, float v)              { if (g >= 0 && g < kv::G_COUNT) kv::G[g] = g == kv::G_BPM ? kv::clampf (v, 30.0f, 300.0f) : kv::clampf (v, 0.0f, 1.0f); }
 EXPORT(kv_set_scale)   void   kv_set_scale (int mask)                { kv::E.scaleMask = (unsigned) mask & 0xFFFu; if (! kv::E.scaleMask) kv::E.scaleMask = 0xFFFu; }
 EXPORT(kv_set_slot)    void   kv_set_slot (int t, int pad, int s)    { if (t >= 0 && t < kv::NT && pad >= 0 && pad < kv::KIT_PADS) kv::T[t].rk.slots[pad] = s; }

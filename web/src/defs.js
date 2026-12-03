@@ -216,16 +216,50 @@ export const MACHINE_INDEX = Object.fromEntries(MACHINES.map((m, i) => [m.id, i]
 export const EP_LABELS = { EP_FAM, EP_NAMES };
 
 // the strip, on every machine: its two pages
-export const STRIP = { CUT: 0, RES: 1, FTYP: 2, DRV: 3, VOL: 4, PAN: 5, DLY: 6, REV: 7, DUCK: 8, MUTE: 9, QUANT: 10 };
+export const STRIP = { CUT: 0, RES: 1, FTYP: 2, DRV: 3, VOL: 4, PAN: 5, DLY: 6, REV: 7, DUCK: 8, MUTE: 9, QUANT: 10, SPREAD: 11 };
 export const STRIP_PAGES = [
   { id: 'TRACK', knobs: [k('CUTOFF', 'st', STRIP.CUT, v => hz(20 * Math.pow(2, v * 9.9658))), k('RESO', 'st', STRIP.RES), k('TYPE', 'st', STRIP.FTYP, list(['LP', 'BP', 'HP']), st(3)),
     k('DRIVE', 'st', STRIP.DRV, off(pct)), k('OCTAVE', 'tr', 'oct', v => { const o = Math.round(v * 6) - 3; return (o > 0 ? '+' : '') + o; }, st(7)),
     k('DUCK', 'st', STRIP.DUCK, off(pct)), k('DELAY', 'st', STRIP.DLY, off(pct)), k('REVERB', 'st', STRIP.REV, off(pct))] },
   { id: 'MIX', knobs: [k('LEVEL', 'st', STRIP.VOL), k('PAN', 'st', STRIP.PAN, v => { const x = Math.round((v - 0.5) * 200); return x === 0 ? 'C' : (x < 0 ? 'L' : 'R') + Math.abs(x); }, { bip: true }),
+    k('SPREAD', 'st', STRIP.SPREAD, off(pct)),
     k('DELAY', 'st', STRIP.DLY, off(pct)), k('REVERB', 'st', STRIP.REV, off(pct)), k('DUCK', 'st', STRIP.DUCK, off(pct)),
     k('IN SCALE', 'st', STRIP.QUANT, list(['FREE', 'SCALE']), st(2))] },
 ];
-export const STRIP_DEFAULT = [1, 0.1, 0, 0, 0.8, 0.5, 0, 0, 0, 0, 1];
+export const STRIP_DEFAULT = [1, 0.1, 0, 0, 0.8, 0.5, 0, 0, 0, 0, 1, 0];
+
+// (0.7.0) FX: each track's chain (core kv_fx.h), four pages of eight: WARP, BITS, GLITCH, DIRT
+export const FX = { W_SRC: 0, W_ALGO: 1, W_TIMB: 2, W_DRVA: 3, W_DRVB: 4, W_PITCH: 5, W_MIX: 6, W_HEAR: 7,
+  B_CLOCK: 8, B_BITS: 9, B_MASK: 10, B_SHAPE: 11, B_BATT: 12, B_BAND: 13, B_MIX: 14,
+  G_CHANCE: 16, G_SIZE: 17, G_BEND: 18, G_DROP: 19, G_MIX: 20,
+  D_MODEL: 24, D_DRIVE: 25, D_BIAS: 26, D_SAG: 27, D_TONE: 28, D_LOWS: 29, D_MIX: 30, D_LEVEL: 31 };
+export const FX_DEFAULT = (() => { const d = new Array(32).fill(0);
+  d[FX.W_TIMB] = 0.5; d[FX.W_DRVA] = 0.5; d[FX.W_DRVB] = 0.5; d[FX.W_PITCH] = 0.5; d[FX.W_MIX] = 1;
+  d[FX.B_BAND] = 0.5; d[FX.B_MIX] = 1; d[FX.G_SIZE] = 2.5 / 6; d[FX.G_BEND] = 0.5; d[FX.G_MIX] = 1;
+  d[FX.D_DRIVE] = 0.4; d[FX.D_BIAS] = 0.5; d[FX.D_TONE] = 0.5; d[FX.D_LOWS] = 0.4; d[FX.D_MIX] = 1; d[FX.D_LEVEL] = 0.5; return d; })();
+export const WARP_SRC = ['OFF', 'SINE', 'TRI', 'SAW', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
+export const WARP_ALGOS = ['FADE', 'FOLD', 'RING', 'DIGI', 'XOR', 'COMP'];
+export const DIRT_MODELS = ['OFF', 'TRANS', 'GERM', 'DIODE', 'TRIODE', 'FOLDER', 'RECT', 'XOVER', 'BLOWN'];
+export const BIT_MASKS = ['CLEAN', 'LO CUT', 'LO INV', 'ODD CUT', 'EVEN INV', 'HOLES', 'MID INV', 'HI INV', 'SIGN INV', 'SIGN CUT', '3 BITS', 'COMB'];
+export const BIT_SHAPES = ['OFF', 'RECT', 'DOWN', 'DOWN 3', 'FOLD', 'SWAP'];
+const fx = (label, key, fmt = pct, more = {}) => ({ label, src: 'fx', key, fmt, ...more });
+const semi49 = v => { const s = Math.min(48, Math.floor(v * 49)) - 24; return (s > 0 ? '+' : s < 0 ? '−' : '') + Math.abs(s) + 'st'; };
+const bandF = v => { const b = (v - 0.5) * 2; return Math.abs(b) <= 0.04 ? 'ALL' : b < 0 ? 'LO ' + hz(18000 * Math.pow(125 / 18000, -b)) : 'HI ' + hz(20 * Math.pow(400, b)); };
+export const FX_PAGES = [
+  { id: 'WARP', knobs: [fx('SOURCE', FX.W_SRC, list(WARP_SRC), st(12)), fx('ALGO', FX.W_ALGO, morph(WARP_ALGOS)), fx('TIMBRE', FX.W_TIMB),
+    fx('DRIVE A', FX.W_DRVA), fx('DRIVE B', FX.W_DRVB), fx('PITCH', FX.W_PITCH, semi49, { steps: 49, bip: true }), fx('MIX', FX.W_MIX),
+    fx('TRACK B', FX.W_HEAR, list(['EATEN', 'KEPT']), st(2))] },
+  { id: 'BITS', knobs: [fx('CLOCK', FX.B_CLOCK, list(['OFF', '×48', '×32', '×24', '×16', '×12', '×8', '×6', '×4', '×3', '×2']), st(11)),
+    fx('BITS', FX.B_BITS, off(v => (12 - 11 * v).toFixed(1))), fx('MASK', FX.B_MASK, list(BIT_MASKS), st(12)), fx('SHAPE', FX.B_SHAPE, list(BIT_SHAPES), st(6)),
+    fx('BATTERY', FX.B_BATT, off(v => 'DYING ' + Math.round(v * 100))), fx('BAND', FX.B_BAND, bandF, { bip: true }), fx('MIX', FX.B_MIX)] },
+  { id: 'GLITCH', knobs: [fx('CHANCE', FX.G_CHANCE, off(pct)), fx('SIZE', FX.G_SIZE, list(['1/128', '1/64', '1/32', '1/16', '1/8', '1/4']), st(6)),
+    fx('BEND', FX.G_BEND, v => { const b = (v - 0.5) * 2; return Math.abs(b) < 0.04 ? 'FLAT' : (b > 0 ? '↓ ' : '↑ ') + Math.abs(b * 6).toFixed(1) + 'st'; }, { bip: true }),
+    fx('DROP', FX.G_DROP, off(pct)), fx('MIX', FX.G_MIX)] },
+  { id: 'DIRT', knobs: [fx('CIRCUIT', FX.D_MODEL, list(DIRT_MODELS), st(9)), fx('DRIVE', FX.D_DRIVE, v => '+' + Math.round(v * 48) + 'dB'),
+    fx('BIAS', FX.D_BIAS, v => { const b = Math.round((v - 0.5) * 200); return b === 0 ? 'CENTRE' : (b > 0 ? '+' : '−') + Math.abs(b); }, { bip: true }),
+    fx('SAG', FX.D_SAG, off(pct)), fx('TONE', FX.D_TONE, v => v < 0.48 ? 'DARK' : v > 0.52 ? 'BRIGHT' : 'FLAT', { bip: true }),
+    fx('LOWS', FX.D_LOWS, off(v => '<' + hz(30 * Math.pow(12, v)) + 'Hz')), fx('MIX', FX.D_MIX), fx('LEVEL', FX.D_LEVEL, bip(12, 'dB'), { bip: true })] },
+];
 
 // the project's settings (core kv_engine.cpp Global, in order)
 export const G = { BPM: 0, SWING: 1, DTIME: 2, DFB: 3, DTONE: 4, DWIDTH: 5, RALGO: 6, RTIME: 7, RSIZE: 8, RDAMP: 9, RMOD: 10,

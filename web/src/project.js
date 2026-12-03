@@ -1,6 +1,6 @@
 // KOLLEKTIV — a jam's state (what a version stores): its tempo and scale, the master, eight tracks (a machine, its
 // settings, its strip, its steps, who touched it last), the samples it uses. Plain JSON.
-import { MACHINES, machineOf, machineDefaults, STRIP_DEFAULT, G_DEFAULT, G, KITS, scaleOf, scaleMask, MACHINE_INDEX,
+import { MACHINES, machineOf, machineDefaults, STRIP_DEFAULT, G_DEFAULT, G, KITS, scaleOf, scaleMask, MACHINE_INDEX, FX_DEFAULT,
   IMPAKT_PRESETS, OWN_PRESETS } from './defs.js';
 import { ALGO_DEFAULT, decode as algoDecode, roleOf } from './algo.js';
 
@@ -9,7 +9,7 @@ export const LENS = [16, 32, 64];
 
 export function newTrack(mid, preset) {
   const d = machineDefaults(mid);
-  const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), oct: 0, len: 16, steps: {}, locks: {}, smp: [], by: null, c: null, algo: null };
+  const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), fx: FX_DEFAULT.slice(), oct: 0, len: 16, steps: {}, locks: {}, smp: [], by: null, c: null, algo: null };
   if (mid === 'REPLIK8') { t.smp = KITS.CLASSIC.map(p => 'kit:' + p.file); t.kit = 'CLASSIC'; t.kp[15] = 1; t.rm = 'KIT'; }
   if (preset) applyPreset(t, preset);
   return t;
@@ -99,6 +99,7 @@ export function trackBulk(s, i) {
   for (const k in t.ip) L.push(['ip', i, +k, t.ip[k]]);
   t.kp.forEach((v, k) => L.push(['kp', i, k, v]));
   t.st.forEach((v, k) => L.push(['st', i, k, v]));
+  (t.fx || FX_DEFAULT).forEach((v, k) => L.push(['fx', i, k, v]));
   return L;
 }
 export function globalBulk(s) { return s.g.map((v, k) => ['g', 0, k, k === 0 ? s.bpm : v]); }
@@ -132,7 +133,7 @@ export function setLength(t, len) {
 }
 
 // p-locks: a step's own value for a knob, as long as its note sounds (until the track's next note), Elektron's way
-export const LOCKABLE = k => (k.src === 'ip' || k.src === 'kp' || (k.src === 'st' && k.key !== 9 && k.key !== 10));
+export const LOCKABLE = k => (k.src === 'ip' || k.src === 'kp' || k.src === 'fx' || (k.src === 'st' && k.key !== 9 && k.key !== 10));
 export const lockKey = k => k.src + ':' + k.key;
 export function getLock(t, step, k) { const L = t.locks && t.locks[step]; return L ? L[lockKey(k)] : undefined; }
 export function setLock(t, step, k, v) { t.locks = t.locks || {}; (t.locks[step] = t.locks[step] || {})[lockKey(k)] = v; }

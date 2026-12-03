@@ -513,3 +513,81 @@ export function drawAlgo(S, pl, pos16, t, fx, eventsAt, phraseName, divName) {
   S.text(d.voicing > 1 ? d.voicing + ' NOTES' : 'MONO', rx, 10, DIM, 1, 'right');
   S.text(m + ' IN POOL', rx, 18, DIM, 1, 'right');
 }
+
+// ------------------------------------------------------------------------------------------------- (0.7.0) FX
+// the track's chain as four boxes, WARP → BITS → GLITCH → DIRT, each lit as it plays a part and drawing what it does:
+// WARP its two inputs crossed, BITS a cycle through its bits (its rail sagging), GLITCH its repeats, DIRT its curve
+// d: { fx: [WARP mix, BITS mix, GLITCH repeat (0 none), stutters, battery rail, DIRT sag, DIRT mix, level out],
+//      track (its fx settings), page (the one open), lvl }
+const FXN = ['WARP', 'BITS', 'GLITCH', 'DIRT'];
+const WSRC = ['OFF', 'SINE', 'TRI', 'SAW', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
+const DMOD = ['OFF', 'TRANS', 'GERM', 'DIODE', 'TRIODE', 'FOLDER', 'RECT', 'XOVER', 'BLOWN'];
+const tanhA = x => x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+function dirtCurveJs(m, s, dead) {
+  switch (m) {
+    case 1: return s >= 0 ? tanhA(s) : (Math.exp(1.6 * Math.max(s, -12)) - 1) * 0.625;
+    case 2: { const a = Math.abs(s) - dead; if (a <= 0) return 0; const u = s > 0 ? a : -a; return u >= 0 ? 1 - Math.exp(-u) : (Math.exp(1.3 * Math.max(u, -12)) - 1) * 0.77; }
+    case 3: return s / Math.sqrt(Math.sqrt(1 + s ** 4));
+    case 4: return s >= 0 ? tanhA(s) : tanhA(0.6 * s) * 1.6667;
+    case 5: return Math.sin(s);
+    case 6: return 0.35 * tanhA(s) + Math.abs(tanhA(1.5 * s)) - 0.4;
+    case 7: { const y = s - Math.max(-dead, Math.min(dead, s)); return tanhA(1.2 * y); }
+    case 8: return Math.max(-0.7, Math.min(0.9, tanhA(1.5 * s)));
+    default: return s;
+  }
+}
+export function drawFx(S, d, t) {
+  const W = S.W, H = S.H, f = (d.track && d.track.fx) || [], info = d.fx || [];
+  const idx = (v, n) => Math.max(0, Math.min(n - 1, Math.floor((v || 0) * n)));
+  const on = [info[0] > 0.01, info[1] > 0.01, (f[16] || 0) >= 0.005, info[6] > 0.01];
+  const bw = Math.floor((W - 3 * 4 - 4) / 4), y0 = 8, bh = H - y0 - 9;
+  for (let u = 0; u < 4; u++) {
+    const x0 = 2 + u * (bw + 4), sel = u === d.page, col = on[u] ? AMBER : DIM;
+    S.frame(x0, y0, bw, bh, sel ? (on[u] ? AMBER2 : AMBER) : (on[u] ? AMBER : DIMMER));
+    if (u < 3) for (let k = 0; k < 3; k++) S.dot(x0 + bw + 1 + k, y0 + bh / 2 + (k === 1 ? 0 : 0), on[u] && on[u + 1] ? AMBER : DIM);
+    const cx = x0 + 2, cw = bw - 4, cy = y0 + 1 + Math.floor((bh - 8) / 2), ch = Math.max(2, Math.floor((bh - 8) / 2) - 1);
+    if (u === 0) {        // WARP: the carrier, the modulator, what they make
+      const src = idx(f[0], 12), a = (f[1] || 0) * 5;
+      for (let i = 0; i < cw; i++) {
+        const p = i / cw * 4 * Math.PI + t * 3, c = Math.sin(p), m = Math.sin(p * (src >= 1 && src <= 3 ? 1.5 : 2.3) + t);
+        const ring = c * m, fold = Math.sin(3 * (c + m)), y = a < 1.5 ? c + (fold - c) * Math.min(1, a) : ring;
+        S.dot(cx + i, cy - c * ch * 0.4 - ch * 0.5, DIMMER);
+        S.dot(cx + i, cy + y * ch * 0.8 * (on[0] ? 1 : 0.3), col);
+      }
+      S.text(WSRC[src], x0 + bw / 2, y0 + bh - 7, col, 1, 'center');
+    } else if (u === 1) { // BITS: a cycle through them, the rail
+      const bits = (f[9] || 0) < 0.005 ? 0 : Math.pow(2, 11 - 11 * f[9]), ci = idx(f[8], 11), hold = ci ? Math.max(1, Math.round(cw / ([48, 32, 24, 16, 12, 8, 6, 4, 3, 2][ci - 1] / 2))) : 1;
+      const rail = info[4] || 1;
+      let hv = 0;
+      for (let i = 0; i < cw; i++) {
+        if (i % hold === 0) hv = Math.sin(i / cw * 2 * Math.PI + t);
+        let v = bits ? Math.round(hv * bits) / bits : hv;
+        v = Math.max(-rail, Math.min(rail, v));
+        S.dot(cx + i, cy - v * ch, col);
+      }
+      if ((f[12] || 0) >= 0.005) { S.rect(cx, cy - rail * ch - 1, cw, 1, RED); S.rect(cx, cy + rail * ch + 1, cw, 1, RED); }
+      S.text(bits ? (12 - 11 * f[9]).toFixed(0) + 'BIT' : ci ? 'CLOCK' : 'BITS', x0 + bw / 2, y0 + bh - 7, col, 1, 'center');
+    } else if (u === 2) { // GLITCH: its repeats as they come
+      const rep = info[2] | 0, n = 8, sw = Math.max(2, Math.floor(cw / n) - 1);
+      for (let i = 0; i < n; i++) {
+        const lit = rep > 0 && i < rep, hgt = Math.max(2, Math.round(ch * 1.6 * (rep > 0 ? Math.pow(0.85, i) : 0.3)));
+        S.rect(cx + i * (sw + 1), cy + ch - hgt, sw, hgt, lit ? (i === rep - 1 ? AMBER2 : AMBER) : (on[2] ? DIM : DIMMER));
+      }
+      S.text(on[2] ? Math.round((f[16] || 0) * 100) + '%' : 'OFF', x0 + bw / 2, y0 + bh - 7, col, 1, 'center');
+    } else {              // DIRT: its curve at its drive, the sag as a dot
+      const m = idx(f[24], 9) || 1, g = Math.pow(10, (f[25] || 0) * 48 / 20) * (m === 5 ? 0.6 : 1), b = ((f[26] || 0.5) - 0.5) * 2;
+      const dead = (m === 2 ? 0.6 : m === 7 ? 0.35 : 0) * Math.abs(b) + (m === 7 ? 0.03 : 0), off = b * 0.9, base = dirtCurveJs(m, off, dead);
+      S.line(cx, cy, cx + cw - 1, cy, DIMMER);
+      let py = null;
+      for (let i = 0; i < cw; i++) {
+        const xin = (i / (cw - 1) * 2 - 1) * 0.5, y = dirtCurveJs(m, xin * g + off, dead) - base;
+        const yy = cy - Math.max(-1.2, Math.min(1.2, y)) * ch * 0.8;
+        if (py !== null) S.line(cx + i - 1, py, cx + i, yy, col); py = yy;
+      }
+      if (info[5] > 0.02) S.rect(cx + cw - 3, cy + ch - Math.min(ch * 2, info[5] * ch * 2), 2, Math.min(ch * 2, info[5] * ch * 2), RED);
+      S.text(DMOD[idx(f[24], 9)], x0 + bw / 2, y0 + bh - 7, col, 1, 'center');
+    }
+  }
+  // the names under the boxes, the open one lit
+  for (let u = 0; u < 4; u++) S.text(FXN[u], 2 + u * (bw + 4) + bw / 2, H - 8, u === d.page ? AMBER : DIM, 1, 'center');
+}

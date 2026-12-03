@@ -2,13 +2,13 @@
 // the timeline of versions (Endlesss's riffs: each SEND is a version anyone with the link can come back to in one tap).
 import * as audio from './audio.js';
 import * as store from './store.js';
-import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, MASTER_PAGES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, G_DEFAULT, PEOPLE_COLORS, EP_LABELS,
+import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, STRIP_DEFAULT, FX_PAGES, FX_DEFAULT, MASTER_PAGES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, G_DEFAULT, PEOPLE_COLORS, EP_LABELS,
   ALGO_PAGES, algoFmt, RK, RK_MODES, replikPages, SYNC_BEATS, SLICE_DIVS, GRAN_DEFAULT, machineDefaults } from './defs.js';
 import * as ST from './sampletools.js';
 import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT,
   LOCKABLE, getLock, setLock, clearLock, clearLocks, hasLocks, algoOn, varyFeel, varyHint } from './project.js';
 import { plan as algoPlan, stepEvents, bake as algoBake, DIVS, PHRASES, varyPlan } from './algo.js';
-import { PixelScreen, drawMachine, drawTile, drawRing, drawAlgo, AMBER, DIM, RED } from './screens.js';
+import { PixelScreen, drawMachine, drawTile, drawRing, drawAlgo, drawFx, AMBER, DIM, RED } from './screens.js';
 const TRI = 16;             // (the worklet's report: sixteen numbers a track)
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -30,12 +30,13 @@ const ICON = {
   KEYS: '<svg viewBox="0 0 18 18"><path fill="currentColor" d="M1 2h3v14H1zM5 2h3v14H5zM10 2h3v14h-3zM14 2h3v14h-3z"/></svg>',
   SOUND: '<svg viewBox="0 0 18 18"><path fill="currentColor" d="M3 2h2v6H3zM2 9h4v2H2zM3 12h2v4H3zM8 2h2v2H8zM7 5h4v2H7zM8 8h2v8H8zM13 2h2v9h-2zM12 12h4v2h-4zM13 15h2v1h-2z"/></svg>',
   MIX: '<svg viewBox="0 0 18 18"><path fill="currentColor" d="M2 6h3v10H2zM7 2h3v14H7zM12 9h3v7h-3z"/></svg>',
+  FX: '<svg viewBox="0 0 18 18"><path fill="currentColor" d="M1 8h3v2H1zM4 5h2v8H4zM6 3h2v12H6zM8 7h2v4H8zM10 1h2v16h-2zM12 6h2v6h-2zM14 8h3v2h-3z"/></svg>',
 };
 
 // ------------------------------------------------------------------------------------------------------ the state
 const S = {
   me: store.me(), pid: null, p: null, baseId: null, versions: [], dirty: false, draftSaved: null,
-  sel: 0, mode: 'SEQ', seqPage: 0, rowOff: {}, keysOff: {}, soundPage: {}, masterPage: 0, follow: true,
+  sel: 0, mode: 'SEQ', seqPage: 0, rowOff: {}, keysOff: {}, soundPage: {}, fxPage: {}, masterPage: 0, follow: true,
   playing: false, rec: false, peers: [], room: null, step: -1, frac: 0, tick: null, lastHits: new Array(8).fill(0),
   flash: new Array(8).fill(0), popUntil: 0, padSel: {}, newIds: new Set(), lastNoteCell: null,
   algoPage: {}, algoFx: { last: -1, at: 0, i: -1 },
@@ -244,6 +245,7 @@ function getV(k, i = S.sel) {
   if (k.src === 'ip') return t.ip[k.key] ?? 0.5;
   if (k.src === 'kp') return t.kp[k.key] ?? 0;
   if (k.src === 'st') return t.st[k.key] ?? 0;
+  if (k.src === 'fx') return (t.fx || FX_DEFAULT)[k.key] ?? 0;
   if (k.src === 'g') return S.p.g[k.key] ?? 0;
   if (k.src === 'tr' && k.key === 'oct') return (t.oct + 3) / 6;
   if (k.src === 'al') return (t.algo && t.algo[k.key]) ?? 0;
@@ -255,6 +257,7 @@ function setV(k, v, i = S.sel) {
   v = clamp(v, 0, 1);
   const t = S.p.tracks[i];
   if (k.src === 'ip') t.ip[k.key] = v; else if (k.src === 'kp') t.kp[k.key] = v; else if (k.src === 'st') t.st[k.key] = v;
+  else if (k.src === 'fx') { if (!t.fx) t.fx = FX_DEFAULT.slice(); t.fx[k.key] = v; }
   else if (k.src === 'g') S.p.g[k.key] = v;
   else if (k.src === 'tr' && k.key === 'oct') { t.oct = Math.round(v * 6) - 3; pushSeq(i); touched(i); return; }
   else if (k.src === 'al') { if (t.algo) { t.algo[k.key] = v; pushSeq(i); touched(i); } return; }
@@ -439,7 +442,11 @@ function doMove(id) {
 function migrate(p) {
   if (!p.samples) p.samples = {};
   if (p.g.length < G_DEFAULT.length) p.g = [...p.g, ...G_DEFAULT.slice(p.g.length)];
-  for (const t of p.tracks) { if (!t.smp) t.smp = []; if (!t.locks) t.locks = {}; if (!t.st || t.st.length < 11) t.st = [...(t.st || []), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1].slice(0, 11); }
+  for (const t of p.tracks) {
+    if (!t.smp) t.smp = []; if (!t.locks) t.locks = {};
+    t.st = STRIP_DEFAULT.map((d, k) => t.st && t.st[k] !== undefined ? t.st[k] : d);
+    t.fx = FX_DEFAULT.map((d, k) => t.fx && t.fx[k] !== undefined ? t.fx[k] : d);      // (0.7.0)
+  }
 }
 
 function enterJam() {
@@ -515,7 +522,7 @@ function buildShell() {
       h('button', { class: 'scrimp', title: 'Import a sample', onclick: e => { e.stopPropagation(); importSample(); } }, h('b', {}, '+'), h('span', {}, 'SAMPLE'))),
     h('main', { class: 'main' }),
     h('footer', { class: 'modes' },
-      ...['MACH', 'SEQ', 'KEYS', 'SOUND', 'MIX'].map(m => { const b = h('button', { class: 'mode', 'data-m': m, onclick: () => { S.mode = m; render(); } }); b.innerHTML = ICON[m] + '<span>' + m + '</span>'; return b; }),
+      ...['MACH', 'SEQ', 'KEYS', 'SOUND', 'FX', 'MIX'].map(m => { const b = h('button', { class: 'mode', 'data-m': m, onclick: () => { S.mode = m; render(); } }); b.innerHTML = ICON[m] + '<span>' + m + '</span>'; return b; }),
       h('button', { class: 'send', onclick: () => sendVersion() }, 'SEND', h('small', {}, 'NEW RIFF')),
     ),
     h('div', { class: 'shade', onclick: () => { toggleTimeline(false); closeSheet(); } }),
@@ -608,6 +615,7 @@ function renderMain() {
   if (S.mode === 'SEQ') return renderSeq(m);
   if (S.mode === 'KEYS') return renderKeys(m);
   if (S.mode === 'SOUND') return renderSound(m);
+  if (S.mode === 'FX') return renderFx(m);
   if (S.mode === 'MIX') return renderMix(m);
 }
 
@@ -664,6 +672,7 @@ function chooseMachine(id) {
   const first = presetsOf(id)[0];
   if (first && id !== 'REPLIK8') applyPreset(nt, first);
   nt.steps = t.steps; nt.len = t.len; nt.algo = t.algo ? { ...t.algo } : null;
+  if (t.fx) nt.fx = t.fx.slice();         // (0.7.0: the track's FX stay with it, whatever machine plays)
   // (a kit's pads are not notes of a scale: going to or from one, the pattern starts empty)
   if ((t.m === 'REPLIK8' && isKit(t)) !== (id === 'REPLIK8')) nt.steps = {};
   S.p.tracks[S.sel] = nt;
@@ -1077,7 +1086,7 @@ function noteSheet(step, deg) {
   const i = S.sel, t = tr(), M = mach();
   const note = (t.steps[step] || []).find(x => x[0] === deg); if (!note) return;
   const vels = [0.3, 0.55, 0.8, 1], lens = M.tie ? [0, 1, 2, 4, 8, 16] : [1, 2, 3, 4, 6, 8, 16];
-  const pages = [...pagesFor(t), ...STRIP_PAGES];
+  const pages = [...pagesFor(t), ...STRIP_PAGES, ...FX_PAGES];
   if (lockPage >= pages.length) lockPage = 0;
   const tabs = h('div', { class: 'row tabs' }), box = h('div', { class: 'knobs lockknobs' }), count = h('span', { class: 'red' });
   let kn = [];
@@ -1210,6 +1219,24 @@ function renderSound(m) {
     const k = knobs[i];
     if (!k) { box.append(h('div', { class: 'knob empty' })); continue; }
     const el = makeKnob(k, () => S.sel);
+    box.append(el.el); knobEls.push(el);
+  }
+  m.append(sub, box);
+  requestAnimationFrame(() => knobEls.forEach(k => k.draw()));
+}
+// (0.7.0) FX: the track's chain, WARP → BITS → GLITCH → DIRT, a page each; a unit that is on lights its page's key
+const fxLive = f => [f[0] >= 1 / 12, f[8] >= 1 / 11 || f[9] >= 0.005 || f[10] >= 1 / 12 || f[11] >= 1 / 6 || f[12] >= 0.005, f[16] >= 0.005, f[24] >= 1 / 9];
+function renderFx(m) {
+  const pi = Math.min(S.fxPage[S.sel] || 0, FX_PAGES.length - 1);
+  const live = fxLive(tr().fx || FX_DEFAULT);
+  const sub = h('div', { class: 'sub' }, FX_PAGES.map((p, i) => h('button', { class: 'key' + (i === pi ? ' on' : '') + (live[i] ? ' uon' : ''), onclick: () => { S.fxPage[S.sel] = i; renderMain(); } }, p.id)));
+  const box = h('div', { class: 'knobs' });
+  knobEls = [];
+  for (let i = 0; i < 8; i++) {
+    const k = FX_PAGES[pi].knobs[i];
+    if (!k) { box.append(h('div', { class: 'knob empty' })); continue; }
+    const el = makeKnob(k, () => S.sel);
+    el.el.addEventListener('pointerup', () => setTimeout(() => { const on = fxLive(tr().fx || FX_DEFAULT); [...sub.children].forEach((b, j) => b.classList.toggle('uon', on[j])); }, 0));
     box.append(el.el); knobEls.push(el);
   }
   m.append(sub, box);
@@ -1584,12 +1611,13 @@ function frame(now) {
     let playPad = -1;
     if (rm === 'SLICER' && info[4] > 0) for (let q = 0; q < 16; q++) if (slotOf.get(effKey(t, q)) === (info[6] | 0)) playPad = q;
     const sy = rm === 'SAMPLER' ? syncOf(t) : null;
-    drawMachine(screen, t.m, { info, ip: d.ip, track: t, peaks: key ? peaksOf.get(key) : null, sampleName: key ? degName(t, isKit(t) ? (S.padSel[S.sel] || 0) : 0) : '',
+    if (S.mode === 'FX') drawFx(screen, { fx: d.fx, track: t, page: Math.min(S.fxPage[S.sel] || 0, 3), lvl: info[0] }, now / 1000);
+    else drawMachine(screen, t.m, { info, ip: d.ip, track: t, peaks: key ? peaksOf.get(key) : null, sampleName: key ? degName(t, isKit(t) ? (S.padSel[S.sel] || 0) : 0) : '',
       mode: rm, src: sp ? sp.pk : null, dur: key ? durOfKey(key) : 0, slices: rm === 'SLICER' && sl && sl.pts ? sl.pts.map(a => a / (sl.len || 1)) : null, playPad,
       syncText: sy && sy.mode ? 'SYNC ' + sy.beats + ' BEATS · ' + (sy.mode === 1 ? 'PITCH' : 'STRETCH') : '' }, now / 1000);
     const hd = $('.screen .hd');
-    hd.querySelector('b').textContent = (S.sel + 1) + ' · ' + M.name;
-    hd.querySelector('span').textContent = t.preset || (t.kit ? t.kit + ' KIT' : '');
+    hd.querySelector('b').textContent = (S.sel + 1) + ' · ' + (S.mode === 'FX' ? M.name + ' · FX' : M.name);
+    hd.querySelector('span').textContent = S.mode === 'FX' ? '' : t.preset || (t.kit ? t.kit + ' KIT' : '');
     if (now > S.popUntil) $('.pop').classList.remove('on');
   }
   // the machine tiles

@@ -73,8 +73,8 @@ class Kollektiv extends AudioWorkletProcessor {
         break;
       case 'bulk':                       // a whole track's or project's settings at once: [[src, t, key, v], ...]
         for (const [src, t, key, v] of d.list) {
-          if (src === 'ip' || src === 'kp' || src === 'st') { this.base[t].set(src + ':' + key, v); this.active[t].delete(src + ':' + key); }
-          if (src === 'ip') x.kv_set_ip(t, key, v); else if (src === 'kp') x.kv_set_kp(t, key, v);
+          if (src === 'ip' || src === 'kp' || src === 'st' || src === 'fx') { this.base[t].set(src + ':' + key, v); this.active[t].delete(src + ':' + key); }
+          if (src === 'ip') x.kv_set_ip(t, key, v); else if (src === 'kp') x.kv_set_kp(t, key, v); else if (src === 'fx') x.kv_set_fx(t, key, v);
           else if (src === 'st') x.kv_set_st(t, key, v); else if (src === 'g') x.kv_set_g(key, v);
           else if (src === 'm') x.kv_set_machine(t, v); else if (src === 'slot') x.kv_set_slot(t, key, v);
         }
@@ -130,6 +130,7 @@ class Kollektiv extends AudioWorkletProcessor {
   set(t, src, key, v) {
     const x = this.x;
     if (src === 'ip') x.kv_set_ip(t, key, v); else if (src === 'kp') x.kv_set_kp(t, key, v); else if (src === 'st') x.kv_set_st(t, key, v);
+    else if (src === 'fx') x.kv_set_fx(t, key, v);
   }
   // a note's locks: what the last note locked and this one does not goes back to the page's value, then this one's
   locks(t, list) {
@@ -287,6 +288,7 @@ class Kollektiv extends AudioWorkletProcessor {
           const e = this.queue.shift(), tr = this.tracks[e.t];
           if (tr && !tr.mute && this.queued(e, tr)) x.kv_note_on(e.t, e.midi, e.vel, e.hold, 0);
         }
+        x.kv_set_pos(this.pos / this.stepLen());   // (0.7.0) where the song is, in 16ths: GLITCH's draws
         this.pos += m;
       }
       x.kv_process(m);
@@ -307,9 +309,10 @@ class Kollektiv extends AudioWorkletProcessor {
       }
       const ip = new Float32Array(mem, x.kv_imp_info(this.sel), 340).slice();
       const mi = new Float32Array(mem, x.kv_master_info(), 4).slice();
+      const fx = new Float32Array(mem, x.kv_fx_info(this.sel), 8).slice();
       const sl = this.stepLen();
       this.port.postMessage({ type: 'tick', playing: this.playing, step: this.playing ? Math.max(0, this.step - 1) : -1,
-        frac: this.playing ? ((this.pos - (this.step - 1) * sl) / sl) : 0, tr, ip, mi, qm: x.kv_qmask() }, [tr.buffer, ip.buffer]);
+        frac: this.playing ? ((this.pos - (this.step - 1) * sl) / sl) : 0, tr, ip, mi, fx, qm: x.kv_qmask() }, [tr.buffer, ip.buffer]);
     }
     return true;
   }
