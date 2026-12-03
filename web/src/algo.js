@@ -288,7 +288,7 @@ export function varyPlan(steps, L, amt, seed, n, kit, tie, feel = 0, hint = null
     const put = (st, e) => { const i = ((st % L) + L) % L; ev[i].push(e); };
     // 1. the notes as written: dynamics by role and place, lengths, drops off the beat, a line's pitch moves
     for (let st = 0; st < L; st++) {
-      for (const [deg, vel, len, off] of notesAt(st)) {
+      for (const [deg, vel, len, off, rr] of notesAt(st)) {
         const role = roles.get(deg), pos = st % 16, beat = pos % 4 === 0, eighth = pos % 2 === 0;
         const o = off || 0;
         // rests: never a beat, never the first of the bar; hats breathe on their 16ths, a line leaves room
@@ -314,7 +314,7 @@ export function varyPlan(steps, L, amt, seed, n, kit, tie, feel = 0, hint = null
           if (beat && pos !== 0 && !notesAt(st - 1).length && rP(st, deg, 11) < 0.16 * a * (answer ? 1.6 : 1)) at = st - 1;
         } else if (len > 1 && rB(st, deg, 12) < 0.2 * a) ln = Math.max(1, len - 1);
         v = Math.max(0.05, Math.min(1, v));
-        put(at, { dt: o + swing(at), deg: dg, vel: v, len: ln, moved: dg !== deg || at !== st });
+        put(at, { dt: o + swing(at), deg: dg, vel: v, len: ln, moved: dg !== deg || at !== st, r: rr > 1 ? rr : 0 });   // (0.14.0) its ratchet
         // the flam: a grace note a 1/32 before a backbeat
         if (role === 'back' && !tie && rB(st, deg, 13) < 0.22 * a) put(st, { dt: o + swing(st) - 0.5, deg, vel: v * 0.42, len: 0.3, add: 1 });
         // the hat's double: a 1/32 after the "a" (more in the turnaround)

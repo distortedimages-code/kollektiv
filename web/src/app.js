@@ -46,6 +46,7 @@ const S = {
   patView: false, ci: 0, pstep: -1, chainB: null, chainSeq: 1, clip: null,
   modSel: {}, map: null, modVals: null, modLive: new Map(), modHist: [[], [], [], []],
   quant: store.quant(),
+  solo: 0,                     // (0.14.0) the tracks soloed on this phone (a bit each): heard here alone, never sent
 };
 const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
 if (/[?&]local\b/.test(location.search)) window.__kv = { S, get slotOf() { return slotOf; } };   // (local tests)
@@ -230,6 +231,7 @@ function pushAll() {
   for (let i = 0; i < NT; i++) audio.send({ type: 'bulk', list: trackBulk(S.p, i) });
   audio.send(songMsg(S.p));
   audio.send(chainMsg(S.p, ++S.chainSeq, !S.playing));
+  audio.send({ type: 'solo', mask: S.solo });
   for (let i = 0; i < NT; i++) pushSamples(i);
 }
 const pushSeq = i => audio.send({ type: 'track', t: i, track: seqTrack(S.p, i) });
@@ -387,7 +389,7 @@ async function createJam() {
 }
 
 async function openJam(id) {
-  S.pid = id;
+  S.pid = id; S.solo = 0;
   let proj = null;
   try { proj = await store.getProject(id); } catch (e) { return door('COULD NOT REACH THE JAM: ' + e.message); }
   if (!proj) return door('THIS JAM DOES NOT EXIST (OR NOT ANY MORE).');
@@ -579,12 +581,31 @@ function renderTracks() {
   if (nav.children.length !== NT) {
     nav.innerHTML = '';
     for (let i = 0; i < NT; i++) {
-      const b = h('button', { class: 'trk' }, h('b'), h('span'), h('i', { class: 'lv' }), h('i', { class: 'who' }));
-      let lp = null;
-      b.addEventListener('pointerdown', () => { lp = setTimeout(() => { lp = 'done'; toggleMute(i); }, 450); });
-      const end = () => { if (lp && lp !== 'done') clearTimeout(lp); };
-      b.addEventListener('pointerup', () => { if (lp !== 'done') selectTrack(i); end(); lp = null; });
-      b.addEventListener('pointerleave', end); b.addEventListener('pointercancel', end);
+      const b = h('button', { class: 'trk' }, h('b'), h('span'), h('i', { class: 'lv' }), h('i', { class: 'who' }), h('em', { class: 'hint' }));
+      // (0.14.0) a tap selects it; dragged down it mutes (the jam's), up it goes SOLO (this phone's); it follows the
+      // finger, says what letting go will do, and drops or pops back in place
+      let d = null;
+      const hint = b.querySelector('.hint');
+      b.addEventListener('pointerdown', e => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch (x) {} d = { y: e.clientY, dy: 0 }; b.classList.remove('drop', 'pop'); });
+      b.addEventListener('pointermove', e => {
+        if (!d) return;
+        d.dy = clamp(e.clientY - d.y, -22, 22);
+        if (Math.abs(d.dy) < 4) { b.style.transform = ''; return; }
+        b.style.transform = 'translateY(' + Math.round(d.dy / 3) * 3 + 'px)';
+        const t = S.p.tracks[i], muted = t.st[9] >= 0.5, solo = (S.solo >> i) & 1;
+        const w = d.dy > 12 ? (muted ? 'UNMUTE' : 'MUTE') : d.dy < -12 ? (solo ? 'UNSOLO' : 'SOLO') : '';
+        hint.textContent = w; b.classList.toggle('hinting', !!w); b.classList.toggle('hdown', d.dy > 12);
+      });
+      const end = () => {
+        if (!d) return;
+        const dy = d.dy; d = null;
+        b.style.transform = ''; b.classList.remove('hinting', 'hdown'); hint.textContent = '';
+        if (dy > 12) { toggleMute(i); anim(b, 'drop'); }
+        else if (dy < -12) { toggleSolo(i); anim(b, 'pop'); }
+        else if (Math.abs(dy) < 4) selectTrack(i);
+      };
+      b.addEventListener('pointerup', end);
+      b.addEventListener('pointercancel', () => { d = null; b.style.transform = ''; b.classList.remove('hinting', 'hdown'); hint.textContent = ''; });
       b.addEventListener('contextmenu', e => e.preventDefault());
       nav.append(b);
     }
@@ -596,6 +617,8 @@ function renderTracks() {
     b.querySelector('.who').style.background = t.c || 'transparent';
     b.classList.toggle('sel', i === S.sel);
     b.classList.toggle('muted', t.st[9] >= 0.5);
+    b.classList.toggle('solo', !!((S.solo >> i) & 1));
+    b.classList.toggle('soloout', !!S.solo && !((S.solo >> i) & 1) && t.st[9] < 0.5);
     b.classList.toggle('algo', isAlgo(t));
   });
 }
@@ -607,8 +630,18 @@ function selectTrack(i) {
 function toggleMute(i) {
   const t = S.p.tracks[i];
   setV({ src: 'st', key: 9 }, t.st[9] >= 0.5 ? 0 : 1, i);
+  popValue('TRACK ' + (i + 1), t.st[9] >= 0.5 ? 'MUTED' : 'UNMUTED');
   renderTracks(); if (S.mode === 'MIX') renderMain();
 }
+// (0.14.0) SOLO: on this phone alone (never saved, never sent to the others); several at once
+function toggleSolo(i) {
+  S.solo ^= 1 << i;
+  audio.send({ type: 'solo', mask: S.solo });
+  popValue('TRACK ' + (i + 1), (S.solo >> i) & 1 ? 'SOLO · HERE ONLY' : S.solo ? 'UNSOLO' : 'ALL BACK');
+  renderTracks(); if (S.mode === 'MIX') renderMain();
+}
+// a CSS animation played again (its class taken off, put back on)
+function anim(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); setTimeout(() => el.classList.remove(cls), 400); }
 function renderPeers() {
   const el = $('.peers'); if (!el) return;
   el.innerHTML = '';
@@ -1010,6 +1043,7 @@ function renderSeq(m) {
     grid.append(cell); gridCells.push(cell);
   }
   seqPointer(grid);
+  grid.style.setProperty('--sd', (15 / Math.max(20, S.p.bpm)).toFixed(4) + 's');   // (a step, for the ratchets' flashes)
   m.append(sub, varyStrip(), grid);
   paintSeq();
 }
@@ -1075,6 +1109,7 @@ function keepVary(btn) {
       if (A.some(x => x[0] === e.deg)) continue;
       const note = [e.deg, Math.round(e.vel * 100) / 100, e.len > 0 ? Math.max(1, Math.round(e.len)) : 0];
       if (Math.abs(off) >= 0.02) note.push(Math.round(off * 1000) / 1000);
+      if (e.r > 1) setRatchet(note, e.r);                 // (0.14.0) its ratchet kept
       A.push(note);
     }
   });
@@ -1152,45 +1187,91 @@ function paintSeq() {
     cell.classList.toggle('vg', !note && v === 'vg');
     cell.classList.toggle('vd', !!note && v === 'vd');
     cell.classList.toggle('vm', !!note && v === 'vm');
+    // (0.14.0) a ratchet: as many bars as hits, its count in the corner
+    const r = note && note[4] > 1 ? note[4] : 0;
+    if ((+cell.dataset.r || 0) !== r) {
+      const old = cell.querySelector('.rt'); if (old) old.remove();
+      if (r) { cell.append(h('i', { class: 'rt', style: '--r:' + r }, ...Array.from({ length: r }, (_, j) => h('s', { style: '--j:' + j })), h('em', {}, '×' + r))); cell.dataset.r = r; }
+      else delete cell.dataset.r;
+    }
+    cell.classList.toggle('rat', !!r);
   }
 }
+// (0.14.0) RATCHET: a note played 2, 3, 4, 6 or 8 times in its step (1: once, as written); [deg, vel, len, off, r]
+const RATS = [1, 2, 3, 4, 6, 8];
+function setRatchet(n, r) {
+  if (r > 1) { if (n[3] === undefined) n[3] = 0; n[4] = r; }
+  else { n.length = Math.min(n.length, 4); if (n.length === 4 && !n[3]) n.length = 3; }
+}
+// (0.14.0) the grid under a finger: a tap lights a step or puts it out; dragged sideways it paints along its row (to
+// the right: lit, to the left: put out); dragged up or down from a lit step, its ratchet (×2 to ×8; down, back to
+// once); held, the step's sheet (velocity, length, ratchet, its locks)
 function seqPointer(grid) {
   let press = null;
   grid.addEventListener('pointerdown', e => {
     const cell = e.target.closest('.cell'); if (!cell) return;
     e.preventDefault();
+    try { grid.setPointerCapture(e.pointerId); } catch (x) {}
     const step = +cell.dataset.step, deg = +cell.dataset.deg;
-    press = { cell, step, deg, x: e.clientX, y: e.clientY, long: false, moved: false };
+    const note = (tr().steps[step] || []).find(x => x[0] === deg);
+    // the row's cells, where each is (the columns a finger crosses)
+    const row = gridCells.filter(c => +c.dataset.deg === deg).map(c => ({ c, step: +c.dataset.step, r: c.getBoundingClientRect() }));
+    press = { cell, step, deg, row, x: e.clientX, y: e.clientY, mode: null, long: false, note, r0: note ? (note[4] > 1 ? note[4] : 1) : 1, col: row.findIndex(o => o.c === cell), did: false };
     press.timer = setTimeout(() => {
-      const t = tr(); const note = (t.steps[step] || []).find(x => x[0] === deg);
-      if (note) { press.long = true; noteSheet(step, deg); }
+      if (!press || press.mode) return;
+      const n = (tr().steps[step] || []).find(x => x[0] === deg);
+      if (n) { press.long = true; noteSheet(step, deg); }
     }, 420);
   });
+  const colAt = x => press.row.findIndex(o => x >= o.r.left - 2 && x <= o.r.right + 2);
+  const light = (step, on) => {
+    const t = tr(), M = mach(), deg = press.deg;
+    const has = (t.steps[step] || []).some(x => x[0] === deg);
+    if (on === has) return;
+    toggleNote(t, step, deg, M.mono || false, 0.85, M.tie ? 4 : 1);
+    const o = press.row.find(o => o.step === step);
+    if (on && o) { anim(o.c, 'hit'); audition(deg); }
+    press.did = true;
+  };
   grid.addEventListener('pointermove', e => {
-    if (!press) return;
-    if (Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) > 14) { press.moved = true; clearTimeout(press.timer); }
+    if (!press || press.long) return;
+    const dx = e.clientX - press.x, dy = e.clientY - press.y;
+    if (!press.mode && Math.abs(dx) + Math.abs(dy) > 12) {
+      clearTimeout(press.timer);
+      press.mode = Math.abs(dx) > Math.abs(dy) ? 'paint' : press.note ? 'rat' : 'none';
+      // (the step it started on: lit when the finger goes right, put out when it goes left)
+      if (press.mode === 'paint') { light(press.step, dx > 0); paintSeq(); pushSeq(S.sel); }
+    }
+    if (press.mode === 'paint') {
+      const col = colAt(e.clientX);
+      if (col < 0 || col === press.col) return;
+      // every column between (a quick swipe skips some moves), lit going right, put out going left
+      const dir = col > press.col ? 1 : -1;
+      for (let c = press.col + dir; dir > 0 ? c <= col : c >= col; c += dir) light(press.row[c].step, dir > 0);
+      press.col = col;
+      paintSeq(); pushSeq(S.sel);
+    } else if (press.mode === 'rat') {
+      const t = tr(), n = (t.steps[press.step] || []).find(x => x[0] === press.deg); if (!n) return;
+      const i0 = Math.max(0, RATS.indexOf(press.r0)), r = RATS[clamp(i0 + Math.round(-dy / 24), 0, RATS.length - 1)];
+      if ((n[4] > 1 ? n[4] : 1) !== r) {
+        setRatchet(n, r); press.did = true;
+        paintSeq(); pushSeq(S.sel); anim(press.cell, 'rset');
+        popValue('RATCHET', r > 1 ? '×' + r + ' IN THE STEP' : 'OFF · ONCE');
+      }
+    }
   });
-  const up = e => {
+  const up = () => {
     if (!press) return;
     clearTimeout(press.timer);
-    if (!press.long) {
+    if (!press.long && !press.mode) {
       const t = tr(), M = mach();
-      // a drag to the right from a note: its length, to where the finger is
-      const L = t.steps[press.step] || [];
-      const note = L.find(x => x[0] === press.deg);
-      const target = document.elementFromPoint(e.clientX, e.clientY);
-      const tc = target && target.closest && target.closest('.cell');
-      if (press.moved && note && tc && +tc.dataset.deg === press.deg && +tc.dataset.step > press.step) {
-        note[2] = +tc.dataset.step - press.step + 1;
-      } else if (!press.moved) {
-        const added = toggleNote(t, press.step, press.deg, M.mono || false, 0.85, M.tie ? 4 : 1);   // (HALO, CHOIR: a beat; TIE in the step's sheet)
-        if (added) { const c = press.cell; c.classList.add('hit'); setTimeout(() => c.classList.remove('hit'), 240); audition(press.deg); }
-      }
+      const added = toggleNote(t, press.step, press.deg, M.mono || false, 0.85, M.tie ? 4 : 1);   // (HALO, CHOIR: a beat; TIE in the step's sheet)
+      if (added) { anim(press.cell, 'hit'); audition(press.deg); }
       pushSeq(S.sel); touched(S.sel); paintSeq();
-    }
+    } else if (press.did) touched(S.sel);
     press = null;
   };
-  grid.addEventListener('pointerup', up); grid.addEventListener('pointercancel', () => { if (press) clearTimeout(press.timer); press = null; });
+  grid.addEventListener('pointerup', up); grid.addEventListener('pointercancel', up);
 }
 function clearTrack(btn) {
   if (btn.dataset.armed) { tr().steps = {}; pushSeq(S.sel); touched(S.sel); renderMain(); return; }
@@ -1243,6 +1324,7 @@ function noteSheet(step, deg) {
     h('h3', {}, h('span', {}, 'STEP ' + (step + 1) + ' · ' + degName(t, deg)), count, h('button', { class: 'key', onclick: closeSheet }, 'OK')),
     h('div', { class: 'row' }, h('span', { class: 'lab' }, 'VEL'), vels.map(v => h('button', { class: 'key' + (Math.abs(note[1] - v) < 0.1 ? ' on' : ''), onclick: e => { note[1] = v; pick(e); } }, Math.round(v * 100) + '%'))),
     h('div', { class: 'row' }, h('span', { class: 'lab' }, 'LEN'), lens.map(l => h('button', { class: 'key' + (note[2] === l ? ' on' : ''), onclick: e => { note[2] = l; pick(e); } }, l === 0 ? 'TIE' : String(l)))),
+    h('div', { class: 'row rats' }, h('span', { class: 'lab' }, 'RATCH'), RATS.map(r => h('button', { class: 'key' + ((note[4] > 1 ? note[4] : 1) === r ? ' on' : ''), onclick: e => { setRatchet(note, r); pick(e); } }, r > 1 ? '×' + r : 'OFF'))),
     h('p', { class: 'plh' }, 'P-LOCKS · this step only. Turn a knob to lock it, double-tap to let it go.'),
     tabs, box,
     h('div', { class: 'row' }, h('button', { class: 'key', onclick: () => { clearLocks(t, step); changed(); paintPage(); } }, 'CLEAR LOCKS'), h('button', { class: 'key', onclick: hear }, '▶ HEAR STEP')),
@@ -1568,22 +1650,45 @@ function makeKnob(k, trackOf, io) {
   const set = io && io.set ? io.set : v => setV(k, v, trackOf());
   const locked = io && io.locked ? io.locked : () => false;
   const cv = h('canvas'), val = h('span'), lab = h('b', k.label.length > 7 ? { class: 'lng' } : {}, k.label);   // (0.13.0) the long names tighter
-  const el = h('div', { class: 'knob' }, h('div', { class: 'dial' }, cv), h('div', { class: 'kt' }, lab, val));
   let S2 = null, drag = null, sz = '';
   // a stepped knob: its count, the step a value is on, a step's value (vals: the values the engine expects, IMPAKT's)
   const nSteps = k.vals ? k.vals.length : k.steps;
   const stepOf = v => k.vals ? k.vals.reduce((b, x, j) => Math.abs(x - v) < Math.abs(k.vals[b] - v) ? j : b, 0) : Math.min(nSteps - 1, Math.floor(v * nSteps));
   const valOf = i => k.vals ? k.vals[i] : (i + 0.5) / nSteps;
   const code = mappable(k) ? codeOf(k) : 0;
+  // (0.14.0) two choices: a switch (both named, the one on lit); three to eight: a key that names its choice and
+  // goes to the next at each tap, its LEDs under it; more: a knob. A tap moves them on, a drag up or down as a knob
+  const kind = nSteps === 2 ? 'sw' : nSteps >= 3 && nSteps <= 8 ? 'cy' : 'knob';
+  const opts = kind === 'sw' ? [0, 1].map(j => h('i', {}, '')) : [];
+  const leds = kind === 'cy' ? Array.from({ length: nSteps }, () => h('i')) : [];
+  const el = kind === 'sw' ? h('div', { class: 'knob sw' }, lab, h('div', { class: 'swv' }, ...opts))
+    : kind === 'cy' ? h('div', { class: 'knob cy' }, lab, val, h('div', { class: 'leds' }, ...leds))
+    : h('div', { class: 'knob' }, h('div', { class: 'dial' }, cv), h('div', { class: 'kt' }, lab, val));
+  let lastStep = -1;
+  const drawChoice = () => {
+    const v = get(), i = stepOf(v), lk = locked();
+    if (kind === 'sw') opts.forEach((o, j) => { o.textContent = fmtV(k, valOf(j), trackOf()); o.classList.toggle('on', j === i); });
+    else { const txt = fmtV(k, v, trackOf()); val.textContent = txt; val.classList.toggle('long', txt.length > 6); leds.forEach((o, j) => o.classList.toggle('on', j === i)); }
+    if (lastStep >= 0 && i !== lastStep) anim(kind === 'sw' ? el.querySelector('.swv') : val, 'flip');
+    lastStep = i;
+    el.classList.toggle('locked', lk);
+    if (code && !(io && io.get)) {
+      const rts = routesTo(S.p.tracks[trackOf()], code);
+      el.classList.toggle('modded', rts.length > 0);
+      if (rts.length) el.style.setProperty('--mc', MOD_COL[rts[0].m]);
+    }
+  };
   const draw = () => {
+    if (kind !== 'knob') return drawChoice();
     const r = cv.getBoundingClientRect(), key = Math.round(r.width) + 'x' + Math.round(r.height);
-    if (!S2 || key !== sz) { S2 = new PixelScreen(cv, 2); sz = key; }
+    // (0.14.0) big pixels: the dial drawn on about 22 of them, whatever its size
+    if (!S2 || key !== sz) { S2 = new PixelScreen(cv, Math.max(2, Math.min(r.width, r.height) / 22)); sz = key; }
     const v = get(), lk = locked();
     const on = lk ? RED : AMBER, off = lk ? '#3a0d0a' : '#2a1d00';
     S2.clear();
     const W = S2.W, H = S2.H, cx = (W - 1) / 2, cy = (H - 1) / 2, R = Math.max(4, Math.min(W, H) / 2 - 1.5);
     // the ring: 270 degrees of pixels, lit up to the value (bipolar: from its middle)
-    const N = Math.max(20, Math.round(R * 4));
+    const N = Math.max(24, Math.round(R * 6));
     for (let i = 0; i <= N; i++) {
       const u = i / N, a = Math.PI * 0.75 + u * Math.PI * 1.5;
       const lit = k.bip ? (v >= 0.5 ? u >= 0.5 && u <= v : u <= 0.5 && u >= v) : u <= v;
@@ -1605,13 +1710,13 @@ function makeKnob(k, trackOf, io) {
     if (code && !(io && io.get)) {
       const rts = routesTo(S.p.tracks[trackOf()], code);
       rts.forEach((rt, q) => {
-        const Rr = R - 3 - q * 1.5, a0 = rt.u ? v : v - Math.abs(rt.a), a1 = rt.u ? v + rt.a : v + Math.abs(rt.a);
+        const Rr = R - 2 - q, a0 = rt.u ? v : v - Math.abs(rt.a), a1 = rt.u ? v + rt.a : v + Math.abs(rt.a);
         const lo = clamp(Math.min(a0, a1), 0, 1), hi = clamp(Math.max(a0, a1), 0, 1), M2 = Math.max(6, Math.round(Rr * 4 * (hi - lo)));
         for (let j = 0; j <= M2; j++) { const u = lo + (hi - lo) * j / M2, a = Math.PI * 0.75 + u * Math.PI * 1.5; S2.dot(cx + Math.cos(a) * Rr, cy + Math.sin(a) * Rr, MOD_COL[rt.m]); }
       });
       if (rts.length && trackOf() === S.sel && S.modLive.has(code)) {
         const lv = S.modLive.get(code), a = Math.PI * 0.75 + lv * Math.PI * 1.5;
-        S2.rect(cx + Math.cos(a) * R - 1, cy + Math.sin(a) * R - 1, 3, 3, '#fff');
+        S2.rect(cx + Math.cos(a) * R - 0.5, cy + Math.sin(a) * R - 0.5, 2, 2, '#fff');
       }
       el.classList.toggle('modded', rts.length > 0);
     }
@@ -1846,7 +1951,10 @@ function frame(now) {
     const t = tr(), s = S.pstep >= 0 && S.playing ? S.pstep % t.len : -1;
     for (const c of gridCells) {
       const ph = +c.dataset.step === s;
-      if (ph !== c.classList.contains('ph')) { c.classList.toggle('ph', ph); if (ph && c.classList.contains('on')) { c.classList.remove('hit'); void c.offsetWidth; c.classList.add('hit'); } }
+      if (ph !== c.classList.contains('ph')) {
+        c.classList.toggle('ph', ph);
+        if (ph && c.classList.contains('on')) { c.classList.remove('hit', 'rf'); void c.offsetWidth; c.classList.add(c.dataset.r ? 'rf' : 'hit'); }
+      }
     }
   }
   // (0.9.0) the knobs a modulator moves, the MOD scope
@@ -1900,3 +2008,18 @@ requestAnimationFrame(frame);
 window.addEventListener('hashchange', () => { if (!S.p) door(); });
 document.fonts && document.fonts.ready.then(() => {});
 door();
+
+// (0.14.0) no zoom: a double tap (the second tap's own click kept: a key tapped twice quickly works twice), a pinch
+{
+  let lastEnd = 0;
+  document.addEventListener('touchend', e => {
+    const now = e.timeStamp;
+    if (now - lastEnd < 350 && e.changedTouches.length === 1 && !e.target.closest('input, textarea, select')) {
+      e.preventDefault();
+      const b = e.target.closest('button, [onclick], a'); if (b) b.click();
+    }
+    lastEnd = now;
+  }, { passive: false });
+  for (const g of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(g, e => e.preventDefault(), { passive: false });
+  document.addEventListener('dblclick', e => e.preventDefault(), { passive: false });
+}

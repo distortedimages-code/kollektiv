@@ -10,8 +10,8 @@
   --silk: Silk, ui-monospace, monospace; --vt: VT, ui-monospace, monospace;
   --safe-t: env(safe-area-inset-top, 0px); --safe-b: env(safe-area-inset-bottom, 0px);
 }
-* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }   /* (0.14.0) no double-tap zoom, anywhere */
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; touch-action: manipulation; }
 body { color: var(--white); font: 20px/1.1 var(--vt); -webkit-font-smoothing: none; user-select: none; -webkit-user-select: none;
        -webkit-touch-callout: none; touch-action: manipulation; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
@@ -63,6 +63,15 @@ input { font: inherit; }
 .trk.sel { border-color: var(--amber); } .trk.sel b, .trk.sel span { color: var(--amber); }
 .trk.flash { background: var(--amber); } .trk.flash b, .trk.flash span { color: #000; }
 .trk.muted { opacity: .35; }
+/* (0.14.0) dragged down: MUTE, up: SOLO (this phone's); what letting go will do, over it; the drop, the pop */
+.trk .hint { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font: 700 8px var(--silk); letter-spacing: 0; background: var(--amber); color: #000; font-style: normal; }
+.trk.hinting { z-index: 3; } .trk.hinting .hint { display: flex; } .trk.hdown .hint { background: var(--red); }
+.trk.solo { border-color: var(--amber2); animation: soloBlink .9s steps(2) infinite; } .trk.solo b, .trk.solo span { color: var(--amber2); }
+@keyframes soloBlink { 50% { border-color: var(--amberdim); } }
+.trk.soloout { opacity: .3; }
+.trk.drop { animation: trkDrop .3s steps(5); } .trk.pop { animation: trkPop .3s steps(5); }
+@keyframes trkDrop { 0% { transform: translateY(14px); background: var(--red); } 60% { transform: translateY(-3px); } 100% { transform: none; } }
+@keyframes trkPop { 0% { transform: translateY(-14px); background: var(--amber); } 60% { transform: translateY(3px); } 100% { transform: none; } }
 .trk.muted::after { content: ''; position: absolute; left: -4px; right: -4px; top: 50%; height: 2px; background: var(--red); transform: rotate(-24deg); }
 
 /* ---- the screen */
@@ -103,6 +112,16 @@ input { font: inherit; }
 .cell.key.scale2 small { color: var(--dim); }
 .cell.lk::after { content: ''; position: absolute; right: 2px; top: 2px; width: 7px; height: 7px; background: var(--red); }
 .cell .vel { position: absolute; left: 0; bottom: 0; height: 3px; background: #000; opacity: .5; }
+/* (0.14.0) a ratchet: a bar for each hit (lit in turn as the playhead goes through), its count in the corner */
+.cell.on.rat { background: #000; } .cell.rat small { color: var(--amber); }
+.cell small ~ .rt { top: 12px; }
+.cell .rt { position: absolute; inset: 1px; display: flex; gap: 2px; pointer-events: none; }
+.cell .rt s { flex: 1; background: var(--amber); }
+.cell.soft .rt s { background: var(--amber2); }
+.cell .rt em { position: absolute; right: 0; bottom: 0; font: 17px var(--vt); line-height: 12px; font-style: normal; background: #000; color: var(--amber); padding: 1px 2px 0; }
+.cell.rf .rt s { animation: rflash .06s steps(1); animation-delay: calc(var(--j) * var(--sd, .125s) / var(--r)); }
+@keyframes rflash { 0% { background: #fff; } }
+.cell.rset { animation: rset .2s steps(3); } @keyframes rset { 0% { transform: scaleY(1.25); } 100% { transform: none; } }
 
 /* the kit's pads: 4 x 4 */
 .grid.pads { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(4, 1fr); gap: 6px; }
@@ -213,6 +232,21 @@ input { font: inherit; }
 .knob.locked { border-color: var(--red); } .knob.locked span { color: var(--red); }
 .knob.locked b::before { content: '■ '; color: var(--red); }
 .knob.empty { border-style: dashed; border-color: #161616; }
+/* (0.14.0) a switch (two choices) and a key with LEDs (three to eight): a tap for the next, a drag as a knob */
+.knob.sw, .knob.cy { flex-direction: column; align-items: stretch; justify-content: center; gap: 6px; padding: 6px 8px; }
+.knob .swv { display: flex; border: 2px solid var(--faint); }
+.knob .swv i { flex: 1; min-width: 0; font: 22px var(--vt); line-height: 22px; text-align: center; color: var(--amberdim); padding: 2px 2px 1px; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.knob .swv i.on { background: var(--amber); color: #000; }
+.knob.locked .swv { border-color: var(--red); } .knob.locked .swv i.on { background: var(--red); }
+.knob .leds { display: flex; gap: 4px; }
+.knob .leds i { width: 8px; height: 8px; background: var(--amberdark); border: 1px solid var(--amberdim); }
+.knob .leds i.on { background: var(--amber); border-color: var(--amber); }
+.knob.locked .leds i.on { background: var(--red); border-color: var(--red); }
+.knob.cy span { font-size: 30px; line-height: 26px; }
+.knob .flip { animation: flip .14s steps(2); } @keyframes flip { 0% { transform: translateY(-4px); opacity: .4; } 100% { transform: none; } }
+.knob.sw.modded::after, .knob.cy.modded::after { content: ''; position: absolute; right: 4px; top: 4px; width: 6px; height: 6px; background: var(--mc, var(--amber)); }
+.knobs.mini .knob.sw, .knobs.mini .knob.cy { padding: 3px 4px; gap: 3px; }
+.knobs.mini .knob .swv i { font-size: 17px; line-height: 17px; }
 @media (min-width: 640px) { .knobs { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); } }
 
 /* the MIX page */
@@ -274,9 +308,11 @@ input { font: inherit; }
 .sheet .row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
 .sheet .row .key { min-width: 38px; }
 .sheet p { font: 20px var(--vt); color: var(--grey); margin: 6px 0; }
-.sheet .row .lab { font: 700 9px var(--silk); color: var(--dim); letter-spacing: 1px; align-self: center; width: 30px; }
+.sheet .row .lab { font: 700 9px var(--silk); color: var(--dim); letter-spacing: 0; align-self: center; width: 40px; }
 .sheet.stepsheet { top: auto; bottom: calc(60px + var(--safe-b)); max-height: 82%; padding: 8px; }
-.sheet .tabs { flex-wrap: nowrap; overflow-x: auto; margin-bottom: 6px; scrollbar-width: none; }
+.sheet .tabs { flex-wrap: nowrap; overflow-x: auto; margin-bottom: 6px; scrollbar-width: none; touch-action: pan-x; }
+.sheet .row.rats { flex-wrap: nowrap; } .sheet .row.rats .key { flex: 1; min-width: 0; padding: 0 4px; }
+.sheet .tabs .key { flex: none; padding: 0 10px; }   /* (0.14.0) side by side, the row scrolls (they ran into each other) */
 .sheet .plh { font: 18px var(--vt); color: var(--grey); margin: 2px 0 6px; }
 .lockknobs { height: 280px; flex: none; margin-bottom: 8px; }
 .sheet input[type=text] { width: 100%; background: #000; border: 2px solid var(--frame); color: var(--white); font: 24px var(--vt); padding: 6px 8px; outline: none; }

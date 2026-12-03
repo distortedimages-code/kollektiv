@@ -30,7 +30,7 @@ class Kollektiv extends AudioWorkletProcessor {
     this.bpm = 120; this.swing = 0;
     this.root = 0; this.iv = [0, 2, 3, 5, 7, 8, 10];
     this.tracks = [];          // [{ m, base, oct, len, kit, mono, tie, mute, steps: { s: [[deg, vel, len], ...] } }]
-    this.solo = -1;
+    this.solo = 0;             // (0.14.0) the tracks soloed on this phone (a bit each)
     this.rec = null;           // { t } while KEYS records
     this.skip = {};            // notes just recorded on a step (not played again this round): 't:s:deg'
     this.reportEvery = Math.round(sampleRate / 30); this.reportIn = 0;
@@ -82,6 +82,7 @@ class Kollektiv extends AudioWorkletProcessor {
         break;
       }
       case 'machine': x.kv_set_machine(d.t, d.m); break;
+      case 'solo': this.solo = d.mask | 0; x.kv_set_solo(this.solo); break;      // (0.14.0) SOLO, on this phone alone
       case 'p':
         if (d.src === 'g') { x.kv_set_g(d.key, d.v); break; }
         this.base[d.t].set(d.src + ':' + d.key, d.v);
@@ -141,7 +142,6 @@ class Kollektiv extends AudioWorkletProcessor {
       }
       case 'rec': this.rec = d.on ? { t: d.t } : null; if (d.q !== undefined) this.quant = d.q; break;
       case 'sel': this.sel = d.t; break;
-      case 'solo': this.solo = d.t; break;
       case 'audition':
         if (!this.playing) { this.locks(d.t, d.locks || null); this.auditionEnd[d.t] = d.locks ? this.frames + (d.hold + 0.8) * sampleRate : -1; }
         if (d.notes) for (const [midi, vel] of d.notes) x.kv_note_on(d.t, midi, vel, d.hold, 0);
@@ -220,11 +220,24 @@ class Kollektiv extends AudioWorkletProcessor {
     const n = this.iv.length, o = Math.floor(deg / n), i = deg - o * n;
     return tr.base + 12 * tr.oct + (tr.nr ? 0 : this.root) + this.iv[i] + 12 * o;
   }
+  // (0.14.0) a track silent: muted (the jam's), or another soloed (this phone's)
+  muted(t, tr) { return tr.mute || (this.solo && !((this.solo >> t) & 1)); }
+  // (0.14.0) RATCHET: a note r times in its step, evenly over it (span: to the next step, swing included), each as
+  // loud; the first played now (from: 1) or with the others (from: 0); a ratchet's gate, its slice of the step
+  ratchet(t, midi, vel, hold, at, span, r, k, from = 1) {
+    const h = Math.max(0.01, Math.min(hold || 1e9, span / r / sampleRate - 0.004));
+    for (let j = from; j < r; j++) this.queue.push({ at: Math.max(this.pos, at + j * span / r), t, midi, vel, hold: h, k });
+    return h;
+  }
+  // the time a step starts (samples since play), its swing included
+  stepTime(s) { const L = this.stepLen(); return s * L + ((s & 1) ? this.swing * L * 0.5 : 0); }
   // a step's note off the grid (REC unquantised), into the queue at its own time
   queueNote(t, tr, n, at, L) {
-    const [deg, vel, len] = n;
+    const [deg, vel, len, , r] = n;
     const hold = len > 0 ? Math.max(0.01, len * L / sampleRate - 0.004) : (tr.tie ? 0 : L / sampleRate);
-    this.queue.push({ at: Math.max(this.pos, at), t, midi: this.midiOf(tr, deg), vel, hold, k: 's' });
+    const midi = this.midiOf(tr, deg);
+    if (r > 1) this.ratchet(t, midi, vel, hold, Math.max(this.pos, at), L, r, 's', 0);
+    else this.queue.push({ at: Math.max(this.pos, at), t, midi, vel, hold, k: 's' });
     this.queue.sort((a, b) => a.at - b.at);
   }
   // the ALGO tracks' notes up to a step ahead of `upTo` (samples since play), into the queue
@@ -260,7 +273,9 @@ class Kollektiv extends AudioWorkletProcessor {
         const k = this.vk[t], sw = (k & 1) ? this.swing * 0.5 : 0;
         for (const e of varyEvents(vp, k - this.patStart)) {
           const hold = e.len > 0 ? Math.max(0.01, e.len * sl / sampleRate - 0.004) : (tr.tie ? 0 : sl / sampleRate);
-          this.queue.push({ at: Math.max(this.pos, (k + sw + e.dt) * sl), t, midi: this.midiOf(tr, e.deg), vel: e.vel, hold, k: 'v' });
+          const at = Math.max(this.pos, (k + sw + e.dt) * sl), midi = this.midiOf(tr, e.deg);
+          if (e.r > 1) this.ratchet(t, midi, e.vel, hold, at, sl, e.r, 'v', 0);
+          else this.queue.push({ at, t, midi, vel: e.vel, hold, k: 'v' });
           added = true;
         }
         this.vk[t] = k + 1;
@@ -285,7 +300,7 @@ class Kollektiv extends AudioWorkletProcessor {
     const x = this.x, L = this.stepLen(), ps = s - this.patStart, pl = this.patLen();
     for (let t = 0; t < this.tracks.length; t++) {
       const tr = this.tracks[t];
-      if (!tr || !tr.pats || tr.mute || tr.algo) continue;
+      if (!tr || !tr.pats || this.muted(t, tr) || tr.algo) continue;
       const pt = this.patOf(tr), len = pt.len || tr.len, steps = pt.steps, locks = pt.locks;
       const ts = ps % len;
       // (VARY: the step's locks now, its notes from the queue)
@@ -301,6 +316,7 @@ class Kollektiv extends AudioWorkletProcessor {
       const notes = steps[ts];
       if (!notes || !notes.length) continue;
       this.locks(t, locks && locks[ts]);
+      let rat = false;
       for (const n of notes) {
         const [deg, vel, len, off] = n;
         const key = t + ':' + ts + ':' + deg;
@@ -309,9 +325,13 @@ class Kollektiv extends AudioWorkletProcessor {
         if (off > 0) { this.queueNote(t, tr, n, (s + off) * L, L); continue; }
         const midi = this.midiOf(tr, deg);
         // the gate: len steps (0: until the next note, for the machines that hold on: HALO, CHOIR)
-        const hold = len > 0 ? Math.max(0.01, len * L / sampleRate - 0.004) : (tr.tie ? 0 : L / sampleRate);
+        let hold = len > 0 ? Math.max(0.01, len * L / sampleRate - 0.004) : (tr.tie ? 0 : L / sampleRate);
+        // (0.14.0) a ratchet: the others in the queue, over the step (to the next one, its swing included)
+        const r = n[4] | 0;
+        if (r > 1) { const at = this.stepTime(s); hold = this.ratchet(t, midi, vel, hold, at, this.stepTime(s + 1) - at, r, 's'); rat = true; }
         x.kv_note_on(t, midi, vel, hold, 0);
       }
+      if (rat) this.queue.sort((a, b) => a.at - b.at);
     }
   }
 
@@ -337,7 +357,7 @@ class Kollektiv extends AudioWorkletProcessor {
         this.schedule(this.pos + m);
         while (this.queue.length && this.queue[0].at < this.pos + m) {
           const e = this.queue.shift(), tr = this.tracks[e.t];
-          if (tr && !tr.mute && this.queued(e, tr)) x.kv_note_on(e.t, e.midi, e.vel, e.hold, 0);
+          if (tr && !this.muted(e.t, tr) && this.queued(e, tr)) x.kv_note_on(e.t, e.midi, e.vel, e.hold, 0);
         }
         x.kv_set_pos(this.pos / this.stepLen());   // (0.7.0) where the song is, in 16ths: GLITCH's draws
         this.pos += m;

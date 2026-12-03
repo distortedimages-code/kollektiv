@@ -51,6 +51,7 @@ enum Machine { KM_EPROM = 0, KM_HALO, KM_CHOIR, KM_TAURUS, KM_MUTANT, KM_REPLIK,
                KM_V808, KM_SDS8,                                           // (0.12.0) 808·OVR, SDS·8
                KM_COUNT };
 // the strip
+static unsigned SOLO = 0u;          // (0.14.0) the tracks soloed on this phone (a bit each; 0: none)
 enum Strip { S_CUT = 0, S_RES, S_FTYP, S_DRV, S_VOL, S_PAN, S_DLY, S_REV, S_DUCK, S_MUTE, S_QUANT,
              S_SPREAD,                                                    // (0.7.0) MIFM1's SPREAD
              S_COUNT };
@@ -1639,7 +1640,8 @@ void renderChunk (int n, float* L, float* R)
         }
         k.drvS = drv;
         // level, pan, duck, mute
-        const float mute = k.st[S_MUTE] >= 0.5f ? 0.0f : 1.0f;
+        // (0.14.0) SOLO: on this phone alone (the page's own mask), the others silent as a mute would have them
+        const float mute = (k.st[S_MUTE] >= 0.5f || (SOLO && ! (SOLO & (1u << t)))) ? 0.0f : 1.0f;
         const float vol = k.st[S_VOL] * k.st[S_VOL] * 1.25f * mute;
         const float duck = (dsrc >= 0 && t != dsrc) ? 1.0f - k.st[S_DUCK] * duckEnv * 0.94f : 1.0f;
         if (k.volS < 0.0f) k.volS = vol;
@@ -1840,6 +1842,7 @@ EXPORT(kv_set_pos)     void   kv_set_pos (double p)                  { kv::songP
 static float FXINFO[8];
 EXPORT(kv_fx_info)     const float* kv_fx_info (int t)               { if (t >= 0 && t < kv::NT) kv::fxInfo (kv::T[t].fx, FXINFO); return FXINFO; }
 EXPORT(kv_set_g)       void   kv_set_g (int g, float v)              { if (g < 0 || g >= kv::G_COUNT) return; if (g == kv::G_BPM) { kv::G[g] = kv::gB[g] = kv::clampf (v, 30.0f, 300.0f); return; } kv::setBase (0, kv::MS_G * 1024 + g, kv::clampf (v, 0.0f, 1.0f)); }
+EXPORT(kv_set_solo)    void   kv_set_solo (int mask)                 { kv::SOLO = (unsigned) mask & 0xFFu; }
 EXPORT(kv_set_scale)   void   kv_set_scale (int mask)                { kv::E.scaleMask = (unsigned) mask & 0xFFFu; if (! kv::E.scaleMask) kv::E.scaleMask = 0xFFFu; }
 EXPORT(kv_set_slot)    void   kv_set_slot (int t, int pad, int s)    { if (t >= 0 && t < kv::NT && pad >= 0 && pad < kv::KIT_PADS) kv::T[t].rk.slots[pad] = s; }
 EXPORT(kv_note_on)     void   kv_note_on (int t, int midi, float vel, float holdSec, int pad) { kv::noteOn (t, midi, vel, holdSec, pad); }
