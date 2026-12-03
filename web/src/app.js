@@ -439,7 +439,7 @@ function buildShell() {
     ),
     h('nav', { class: 'tracks' }),
     h('section', { class: 'screen' }, h('canvas'), h('div', { class: 'hd' }, h('b'), h('span')), h('div', { class: 'pop' }, h('small'), h('b')),
-      h('button', { class: 'scrimp', onclick: e => { e.stopPropagation(); importSample(); } }, '+ SAMPLE')),
+      h('button', { class: 'scrimp', title: 'Import a sample', onclick: e => { e.stopPropagation(); importSample(); } }, h('b', {}, '+'), h('span', {}, 'SAMPLE'))),
     h('main', { class: 'main' }),
     h('footer', { class: 'modes' },
       ...['MACH', 'SEQ', 'KEYS', 'SOUND', 'MIX'].map(m => { const b = h('button', { class: 'mode', 'data-m': m, onclick: () => { S.mode = m; render(); } }); b.innerHTML = ICON[m] + '<span>' + m + '</span>'; return b; }),
