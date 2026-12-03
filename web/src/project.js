@@ -2,7 +2,7 @@
 // settings, its strip, its steps, who touched it last), the samples it uses. Plain JSON.
 import { MACHINES, machineOf, machineDefaults, STRIP_DEFAULT, G_DEFAULT, G, KITS, scaleOf, scaleMask, MACHINE_INDEX,
   IMPAKT_PRESETS, OWN_PRESETS } from './defs.js';
-import { ALGO_DEFAULT, decode as algoDecode } from './algo.js';
+import { ALGO_DEFAULT, decode as algoDecode, roleOf } from './algo.js';
 
 export const NT = 8;
 export const LENS = [16, 32, 64];
@@ -68,7 +68,20 @@ export function seqTrack(s, i) {
   for (const [st, L] of Object.entries(t.locks || {})) locks[st] = Object.entries(L).map(([k, v]) => { const [src, key] = k.split(':'); return [src, +key, v]; });
   return { m: MACHINE_INDEX[t.m], base: m.base, oct: t.oct, len: t.len, kit: t.m === 'REPLIK8' && t.kp[15] >= 0.5, mono: !!m.mono, tie: !!m.tie,
     nr: !!m.nr, mute: t.st[9] >= 0.5, steps: t.steps, locks, algo: t.algo && t.algo.on ? t.algo : null,
-    vary: t.vary && t.vary.amt > 0.004 ? { amt: t.vary.amt, seed: t.vary.seed | 0, loose: !!t.vary.loose } : null };
+    vary: t.vary && t.vary.amt > 0.004 ? { amt: t.vary.amt, seed: t.vary.seed | 0, feel: varyFeel(t), hint: varyHint(t) } : null };
+}
+// (0.6.0) VARY: its feel (STRAIGHT, SWING, SHUFFLE; 0.5.1's LOOSE was a swing), and who plays what on a track: a kit's
+// pads by their names, a drum machine as its drum; the rest is found from how the notes are placed (algo.js)
+export const varyFeel = t => t.vary ? (t.vary.feel ?? (t.vary.loose ? 1 : 0)) : 0;
+export function varyHint(t) {
+  if (t.m === 'HEX·BD') return 'kick';
+  if (t.m === 'HEX·SD') return 'back';
+  if (t.m === 'HEX·TM') return 'perc';
+  if (t.m === 'REPLIK8' && t.kp[15] >= 0.5 && t.kit && KITS[t.kit]) {
+    const o = {}; KITS[t.kit].forEach((p, i) => { const r = roleOf(p.label); if (r) o[i] = r; });
+    return o;
+  }
+  return null;
 }
 // (0.2.0) a track's ALGO switched on: its rules as they were, or fresh ones (a drum's or a kit's: one sound to start)
 export function algoOn(t, kitOrDrum) {

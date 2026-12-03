@@ -219,54 +219,163 @@ export function bake(a, n, kit, len16) {
   return steps;
 }
 
-// ------------------------------------------------------------------------------------------------ VARY (0.5.0)
-// A STEP track's own notes, played with more groove: VARY (0 .. 1) doses it, 0 is the sequence as written. The off
-// beats lean late, some notes last longer (some shorter), the quarters lean on, a note now and then drops (never on
-// a beat), moves to a neighbour of its chord or an octave (a melody), repeats half a step later; the empty steps next
-// to a note sometimes take a quieter copy of it (ghosts). The track varies over four passes of its loop (the fourth:
-// a fill in its last quarter). The decisions are fixed by the SEED (the dice draws another), and a decision taken at
-// a low VARY stays as it turns up: the knob only adds. The worklet and the page run this same code.
-// loose: the off beats lean late and every note moves a hair (off the 16ths); else (the default) all stays on the grid:
-// the repeat falls on the next step, if it is free
-export function varyPlan(steps, L, amt, seed, n, kit, tie, loose = false) {
+// ------------------------------------------------------------------------------------------------ VARY (0.6.0)
+// A STEP track's own notes, played the way a drummer or a bass player would vary them: rules drawn from how groove
+// is made (the MPC's swing and its 16ths that lean, funk's ghost notes round the backbeat, the flam, the hi-hat's
+// loud 8ths and soft 16ths, the kick that pushes the "and-a", Elektron's trigs that fire one pass in four, the
+// acid line's accents, slides and octave jumps, approach notes, call and response between passes, the turnaround
+// fill into the top of the loop). Each rule fires at random, but a take's draws are fixed by its SEED (the dice
+// draws another), and VARY doses them: 0 is the sequence as written, a rule that fires low still fires higher up.
+// Nothing leaves the grid but on purpose: a 1/32 (ratchet, flam), a 16th triplet (a roll, a run), and the FEEL
+// (STRAIGHT, SWING at the MPC's 58%, SHUFFLE on the triplet), the same for every off 16th.
+// Who plays what: a kit's pads by their names (KICK, SNARE, HAT...) or by how they are used (on the beats, on 2 and
+// 4, busy...); a melodic track is a line. The worklet and the page run this same code.
+export const FEELS = ['STRAIGHT', 'SWING', 'SHUFFLE'];
+const SWING_OF = [0, 0.16, 1 / 3];                        // where an off 16th falls late (of a 16th): 50%, 58%, 66.7%
+
+// the role of each pad (deg) of a kit, from a name or from its use; a melody's notes are a 'line'
+export function roleOf(name) {
+  name = String(name || '').toUpperCase();
+  if (/KICK|BD\b|BASS DRUM/.test(name)) return 'kick';
+  if (/SNARE|CLAP|SD\b|RIM|SNAP/.test(name)) return 'back';
+  if (/HAT|HH|RIDE|SHAKER|CYM|TICK|CLICK/.test(name)) return 'hat';
+  return null;
+}
+function roleMap(steps, L, kit, hint) {
+  const R = new Map(), use = new Map();
+  for (const [s, notes] of Object.entries(steps)) for (const [deg] of notes) {
+    const u = use.get(deg) || { n: 0, beat: 0, back: 0, off8: 0, one: 0 };
+    const pos = (+s) % 16;
+    u.n++; if (pos % 4 === 0) u.beat++; if (pos === 4 || pos === 12) u.back++; if (pos % 4 === 2) u.off8++; if (pos === 0) u.one++;
+    use.set(deg, u);
+  }
+  for (const [deg, u] of use) {
+    if (!kit) { R.set(deg, typeof hint === 'string' ? hint : 'line'); continue; }
+    let r = (hint && typeof hint === 'object' && hint[deg]) || (typeof hint === 'string' ? hint : null);
+    if (!r) {
+      const dens = u.n / L;
+      if (u.one && u.beat / u.n >= 0.75) r = 'kick';
+      else if (u.back / u.n >= 0.5) r = 'back';
+      else if (dens >= 0.375 || u.off8 / u.n >= 0.6) r = 'hat';
+      else if (u.beat / u.n >= 0.5) r = 'kick';
+      else r = 'perc';
+    }
+    R.set(deg, r);
+  }
+  return R;
+}
+
+export function varyPlan(steps, L, amt, seed, n, kit, tie, feel = 0, hint = null) {
   const a = Math.max(0, Math.min(1, amt || 0)), sd = (seed | 0) + 7;
-  const notesAt = s => steps[s] || [];
+  if (feel === true) feel = 1;
+  const sw = SWING_OF[feel | 0] || 0;
+  const swing = st => ((st & 1) ? sw * Math.min(1, a * 2.5) : 0);        // (the feel comes in with VARY)
+  const notesAt = st => steps[((st % L) + L) % L] || [];
+  const roles = roleMap(steps, L, kit, hint);
+  const drum = kit || (typeof hint === 'string' && hint !== 'line');     // (a drum machine on the keys: HEX·BD, HEX·SD)
+  const hasRole = r => [...roles.values()].includes(r);
+  const take = (k, N) => Math.floor(hash(sd, 7, 7, k) * N);              // the take's own choices (one per take)
+  const ghostT = [[-1], [1], [-1, 3], [2], [-3, -1], [3]][take(1, 6)];     // where the ghosts sit round a backbeat
+  const kickT = [[7], [10], [3, 10], [11], [6, 14], [7, 11], [14]][take(2, 7)];   // where the kick pushes in a bar
+  const fillT = take(3, 4);                                                // the turnaround: roll, triplets, ratchets, call
   const variants = [];
   for (let p = 0; p < 4; p++) {
     const ev = Array.from({ length: L }, () => []);
-    const rB = (s, d, k) => hash(sd, 1000 + s, d + 64, k);          // the same on every pass (the groove's bones)
-    const rP = (s, d, k) => hash(sd, p * 977 + s, d + 64, k);        // this pass's own (the arrangement)
-    const fill = p === 3 ? 1 : 0;
-    for (let s = 0; s < L; s++) {
-      for (const [deg, vel, len, off] of notesAt(s)) {
-        if (s % 4 !== 0 && rB(s, deg, 1) < 0.12 * a) { ev[s].push({ dt: 0, deg, vel, len, drop: 1 }); continue; }
-        let dt = (off || 0) + (loose ? (s & 1 ? 0.17 * a : 0) + (rB(s, deg, 2) - 0.5) * 0.14 * a : 0);
-        let ln = len;
-        if (len > 0) {
-          if (rB(s, deg, 3) < 0.3 * a) ln = len * (rB(s, deg, 4) < 0.5 ? 2 : 1.5);
-          else if (rB(s, deg, 5) < 0.14 * a) ln = Math.max(0.4, len * 0.5);
-        }
-        let v = s % 4 === 0 ? vel * (1 + 0.15 * a) : vel * (1 - 0.28 * a * rB(s, deg, 6));
+    const rB = (st, d, k) => hash(sd, 1000 + st, d + 64, k);           // the take's bones (every pass)
+    const rP = (st, d, k) => hash(sd, p * 977 + st, d + 64, k);         // this pass's own
+    const answer = p === 1, fill = p === 3;                              // the 4 passes: theme, answer, theme, turnaround
+    const busy = st => notesAt(st).length > 0 || ev[((st % L) + L) % L].length > 0;
+    const put = (st, e) => { const i = ((st % L) + L) % L; ev[i].push(e); };
+    // 1. the notes as written: dynamics by role and place, lengths, drops off the beat, a line's pitch moves
+    for (let st = 0; st < L; st++) {
+      for (const [deg, vel, len, off] of notesAt(st)) {
+        const role = roles.get(deg), pos = st % 16, beat = pos % 4 === 0, eighth = pos % 2 === 0;
+        const o = off || 0;
+        // rests: never a beat, never the first of the bar; hats breathe on their 16ths, a line leaves room
+        const dropOdds = role === 'hat' ? (eighth ? 0.06 : 0.22) : role === 'line' ? 0.12 : role === 'perc' ? 0.15 : 0.05;
+        if (!beat && rP(st, deg, 1) < dropOdds * a * (answer ? 1.5 : 1)) { ev[st].push({ dt: 0, deg, vel, len, drop: 1 }); continue; }
+        let v = vel, dg = deg, ln = len, at = st;
+        if (role === 'hat') v *= beat ? 1 : eighth ? 1 - 0.12 * a : 1 - 0.42 * a * (0.7 + 0.3 * rB(st, deg, 2));
+        else if (role === 'kick') v *= pos === 0 ? 1 : beat ? 1 - 0.08 * a : 1 - 0.22 * a;
+        else if (role === 'back') v = Math.min(1, v * (1 + 0.08 * a));
+        else if (role === 'line') v = rB(st, deg, 3) < 0.28 + 0.1 * beat ? Math.min(1, v * (1 + 0.3 * a)) : v * (1 - 0.18 * a);   // accents
+        else v *= 1 - 0.25 * a * rB(st, deg, 4);
+        if (role === 'line') {
+          // the octave pop of a bass line (off the beat), or, in the answer, a neighbour of the chord
+          if (!beat && rB(st, deg, 5) < 0.22 * a) dg = deg + (rB(st, deg, 6) < 0.75 ? n : -n);
+          else if (answer && rP(st, deg, 7) < 0.35 * a) dg = deg + [2, -2, 4, -3, 1][Math.floor(rP(st, deg, 8) * 5)];
+          // slides (to the next note) and short notes
+          if (len > 0) {
+            let gap = 1; while (gap < L && !notesAt(st + gap).length) gap++;
+            if (rB(st, deg, 9) < 0.3 * a) ln = gap + 0.1;
+            else if (rB(st, deg, 10) < 0.2 * a) ln = 0.5;
+          }
+          // the push: a note on a beat played a 16th early, when the step before is free
+          if (beat && pos !== 0 && !notesAt(st - 1).length && rP(st, deg, 11) < 0.16 * a * (answer ? 1.6 : 1)) at = st - 1;
+        } else if (len > 1 && rB(st, deg, 12) < 0.2 * a) ln = Math.max(1, len - 1);
         v = Math.max(0.05, Math.min(1, v));
-        let dg = deg;
-        if (!kit && rP(s, deg, 7) < (0.16 + 0.1 * fill) * a) dg = deg + [2, -2, n, -n, 4][Math.floor(rP(s, deg, 8) * 5)];
-        ev[s].push({ dt, deg: dg, vel: v, len: ln, moved: dg !== deg });
-        if (!tie && rP(s, deg, 9) < (fill ? 0.3 : 0.1) * a) {
-          if (loose) ev[s].push({ dt: dt + 0.5, deg: dg, vel: v * 0.7, len: 0.4, add: 1 });
-          else if (!notesAt((s + 1) % L).length) ev[(s + 1) % L].push({ dt: off || 0, deg: dg, vel: v * 0.7, len: 1, add: 1 });
-        }
+        put(at, { dt: o + swing(at), deg: dg, vel: v, len: ln, moved: dg !== deg || at !== st });
+        // the flam: a grace note a 1/32 before a backbeat
+        if (role === 'back' && !tie && rB(st, deg, 13) < 0.22 * a) put(st, { dt: o + swing(st) - 0.5, deg, vel: v * 0.42, len: 0.3, add: 1 });
+        // the hat's double: a 1/32 after the "a" (more in the turnaround)
+        if (role === 'hat' && pos % 4 === 3 && !tie && rP(st, deg, 14) < (fill ? 0.45 : 0.14) * a) put(st, { dt: o + swing(st) + 0.5, deg, vel: v * 0.6, len: 0.3, add: 1 });
+        // Elektron's 1:4: a kick that answers on the second pass only
+        if (role === 'kick' && answer && pos === 0 && !notesAt(st + 3).length && rP(st, deg, 15) < 0.4 * a) put(st + 3, { dt: swing(st + 3), deg, vel: v * 0.7, len: 1, add: 1 });
       }
     }
-    // ghosts: an empty step beside a note, a quieter copy of its neighbour (off beats first; the fill: the last quarter)
-    for (let s = 0; s < L; s++) {
-      if (notesAt(s).length) continue;
-      const prev = notesAt((s - 1 + L) % L), next = notesAt((s + 1) % L);
-      const src = prev.length ? prev[0] : next.length ? next[0] : null;
-      if (!src) continue;
-      const odds = (s & 1 ? 0.24 : 0.1) * a + (fill && s >= L * 0.75 ? 0.3 * a : 0);
-      if (rP(s, 0, 11) >= odds) continue;
-      if (ev[s].length) continue;
-      ev[s].push({ dt: loose && (s & 1) ? 0.17 * a : 0, deg: src[0], vel: Math.max(0.05, src[1] * 0.55), len: Math.min(1, src[2] || 1), add: 1, ghost: 1 });
+    // 2. ghost notes round the backbeat (funk's): soft, on the take's places
+    for (let st = 0; st < L; st++) for (const [deg] of notesAt(st)) {
+      if (roles.get(deg) !== 'back') continue;
+      for (const g of ghostT) {
+        const s2 = st + g, i2 = ((s2 % L) + L) % L;
+        if (notesAt(s2).some(x => x[0] === deg) || ev[i2].some(e => e.deg === deg)) continue;
+        if (rB(i2, deg, 20) >= 0.65 * a) continue;
+        put(s2, { dt: swing(i2), deg, vel: 0.22 + 0.12 * rB(i2, deg, 21), len: 1, add: 1, ghost: 1 });
+      }
+    }
+    // 3. the kick that pushes (the "and-a", the 3-and): on the take's places in each bar, away from the backbeat
+    if (hasRole('kick')) {
+      const kd = [...roles].find(([, r]) => r === 'kick')[0];
+      for (let b = 0; b * 16 < L; b++) for (const kp of kickT) {
+        const s2 = b * 16 + kp; if (s2 >= L) continue;
+        if (notesAt(s2).some(x => roles.get(x[0]) === 'kick' || roles.get(x[0]) === 'back')) continue;
+        if (rP(s2, kd, 22) >= (answer ? 0.6 : 0.35) * a) continue;
+        put(s2, { dt: swing(s2), deg: kd, vel: 0.72, len: 1, add: 1 });
+      }
+    }
+    // 4. a line's approach notes: the scale's neighbour into a note on the beat, from below or above
+    for (let st = 0; st < L; st++) for (const [deg, vel] of notesAt(st)) {
+      if (roles.get(deg) !== 'line' || st % 4 !== 0 || busy(st - 1)) continue;
+      if (rP(st, deg, 23) >= 0.26 * a) continue;
+      put(st - 1, { dt: swing(st - 1), deg: deg + (rP(st, deg, 24) < 0.65 ? -1 : 1), vel: vel * 0.6, len: 0.9, add: 1, ghost: 1 });
+    }
+    // 5. the turnaround (the 4th pass): into the top of the loop, the last beat (the last two, high up)
+    if (fill && a > 0.2) {
+      const span = a > 0.7 ? 8 : 4, s0 = Math.max(0, L - span);
+      if (drum) {
+        const sn = [...roles].find(([, r]) => r === 'back'), kk = [...roles].find(([, r]) => r === 'kick');
+        const d0 = sn ? sn[0] : kk ? kk[0] : [...roles.keys()][0];
+        if (d0 !== undefined) {
+          for (let st = s0; st < L; st++) for (const e of ev[st]) if (roles.get(e.deg) === 'back' && !e.add) e.drop = 1;   // (the roll takes over)
+          if (fillT === 1) for (let k = 0; k < span * 1.5; k++) { const t = s0 + k * 2 / 3; put(Math.floor(t), { dt: t - Math.floor(t), deg: d0, vel: 0.3 + 0.65 * k / (span * 1.5), len: 0.5, add: 1 }); }
+          else if (fillT === 2) for (let k = 0; k < 4; k++) put(L - 2 + (k >> 1), { dt: (k & 1) * 0.5, deg: d0, vel: 0.5 + 0.12 * k, len: 0.3, add: 1 });
+          else if (fillT === 3 && kk && sn) for (let st = s0; st < L; st++) put(st, { dt: swing(st), deg: (st & 1) ? sn[0] : kk[0], vel: 0.5 + 0.45 * (st - s0) / span, len: 1, add: 1 });
+          else for (let st = s0; st < L; st++) put(st, { dt: swing(st), deg: d0, vel: 0.3 + 0.65 * (st - s0) / span, len: 1, add: 1 });
+        }
+      } else {
+        // a line's run: up the chord in 16th triplets, from the last note it plays, into the top
+        let last = null; for (let st = L - 1; st >= 0 && last === null; st--) if (notesAt(st).length) last = notesAt(st)[0];
+        if (last) {
+          for (let st = s0; st < L; st++) for (const e of ev[st]) e.drop = 1;
+          // (up the chord's tones, or down from above them: one run over the span)
+          const cnt = Math.round((L - s0) * 1.5), up = fillT !== 3;
+          const T = [0, 2, 4, n, n + 2, n + 4, 2 * n, 2 * n + 2, 2 * n + 4, 3 * n, 3 * n + 2, 3 * n + 4];
+          for (let k = 0; k < cnt; k++) {
+            const t = s0 + k * 2 / 3, d = up ? last[0] + T[k] : last[0] + T[cnt - 1 - k] - n;
+            put(Math.floor(t), { dt: t - Math.floor(t), deg: d, vel: 0.45 + 0.5 * k / cnt, len: 0.6, add: 1 });
+          }
+        }
+      }
     }
     variants.push(ev);
   }
@@ -274,6 +383,6 @@ export function varyPlan(steps, L, amt, seed, n, kit, tie, loose = false) {
 }
 // the notes of the k-th step since play (the pass decides the variant), dropped ones left out
 export function varyEvents(vp, k) {
-  const L = vp.L, s = ((k % L) + L) % L, p = Math.floor(k / L) % 4;
-  return vp.variants[p][s].filter(e => !e.drop);
+  const L = vp.L, st = ((k % L) + L) % L, p = Math.floor(k / L) % 4;
+  return vp.variants[p][st].filter(e => !e.drop);
 }

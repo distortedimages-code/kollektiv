@@ -152,7 +152,7 @@ class Kollektiv extends AudioWorkletProcessor {
     if (was && !this.plans[t]) this.queue = this.queue.filter(e => e.t !== t);
     if (!was && this.plans[t]) { this.aDiv[t] = 0; this.locks(t, null); }
     const vwas = this.vplans[t];
-    this.vplans[t] = tr && !tr.algo && tr.vary && tr.steps ? varyPlan(tr.steps, tr.len, tr.vary.amt, tr.vary.seed, this.iv.length, !!tr.kit, !!tr.tie, !!tr.vary.loose) : null;
+    this.vplans[t] = tr && !tr.algo && tr.vary && tr.steps ? varyPlan(tr.steps, tr.len, tr.vary.amt, tr.vary.seed, this.iv.length, !!tr.kit, !!tr.tie, tr.vary.feel | 0, tr.vary.hint) : null;
     if (vwas && !this.vplans[t]) this.queue = this.queue.filter(e => !(e.t === t && e.k === 'v'));
     if (!vwas && this.vplans[t]) this.vk[t] = -1;
   }
