@@ -24,6 +24,7 @@
 #include "sk_engine.h"
 #include "sk_master.h"
 #include "sk_vintage.h"
+#include "sk_fft.h"
 #include "bridge.h"
 #include "VAFilter.h"
 #include "Oversampler.h"
@@ -213,7 +214,10 @@ enum { NSAMP = 128 };
 Sample SAMP[NSAMP];
 
 enum { RK_SLOT = 0, RK_TUNE, RK_START, RK_LOOP, RK_ALIAS, RK_ATK, RK_DEC, RK_REV,
-       RK_FMODEL, RK_CUT, RK_RES, RK_FENV, RK_FDEC, RK_FDRV, RK_FTYPE, RK_KIT, RK_K };
+       RK_FMODEL, RK_CUT, RK_RES, RK_FENV, RK_FDEC, RK_FDRV, RK_FTYPE, RK_KIT,
+       // (0.3.0) SYNC's speed (0: as recorded; else 2^((v - 0.5) * 8)), and GRANULAR, the spectral voice: on, its
+       // POSITION, SPEED (0: frozen), WINDOW, SMEAR, SCATTER, BLUR, SHIMMER, WIDTH, RELEASE
+       RK_SPEED, RK_GRAN, RK_GPOS, RK_GSPD, RK_GWIN, RK_GSMR, RK_GJIT, RK_GBLUR, RK_GSHIM, RK_GWIDE, RK_GREL, RK_K };
 enum { RK_VOICES = 8, KIT_PADS = 16 };
 const dsp::Polyphase* RKB = nullptr;            // the voices' kernels: REPLIK8's band-limited read, light for phones
 struct RkEnv { int stage = 0; float v = 0.0f; };       // 0 idle 1 attack 2 decay 3 sustain 4 release
@@ -309,7 +313,9 @@ void rkStart (Replik& r, const float* k, int note, int key, float vel, float hol
     v.oneShot = kit; v.held = kit || hold > 1000.0f; v.holdLeft = hold * SR;
     v.dir = k[RK_REV] >= 0.5f ? -1 : 1;
     const float st = (kit ? 0.0f : (float) (note - s.root)) + (k[RK_TUNE] - 0.5f) * 48.0f;
-    v.step = (double) (s.rate / SR) * (double) semis (st);
+    // (SYNC by PITCH: the page sets the speed that brings the sample's beats onto the project's tempo)
+    const double speed = k[RK_SPEED] <= 0.001f ? 1.0 : std::exp2 (((double) k[RK_SPEED] - 0.5) * 8.0);
+    v.step = (double) (s.rate / SR) * (double) semis (st) * speed;
     const double start = (double) clampf (k[RK_START], 0.0f, 0.98f) * (double) s.len;
     v.pos = v.dir > 0 ? start : (double) s.len - 1.0 - start;
     v.amp.stage = 1; v.amp.v = 0.0f; v.flt.stage = 1; v.flt.v = 0.0f;
@@ -379,6 +385,205 @@ void rkRender (Replik& r, const float* k, float* out, int n)
     }
     for (int i = 0; i < n; ++i) pk = std::fmax (pk, std::fabs (out[i]));
     r.lvl = pk;
+}
+
+// ============================================================================ GRANULAR (0.3.0): REPLIK8's spectral voice
+// A sample frozen or stretched to any length, after Paul Nasca's Paulstretch: a window of the sample (WINDOW: 46 ms to
+// 370 ms) is taken at the POSITION (plus where SPEED has carried the voice since its note: 0 holds it, a frozen
+// spectrum; up to the sample's own speed), its spectrum's magnitudes kept, BLURred into the last ones, moved to the
+// note's pitch (the bins stretched), an octave above added (SHIMMER), the phases thrown at random (SMEAR: from the
+// sample's own to none of them), and laid back, a window every half window. Two such voices with their own phases make
+// the sides (WIDTH). SCATTER moves each window's place at random.
+enum { GR_VOICES = 4, GR_MAXN = 16384 };
+const int GR_SIZES[4] = { 2048, 4096, 8192, 16384 };
+struct GrVoice
+{
+    int active = 0, key = 0, held = 0, N = 0, H = 0, oi = 0, frames = 0;
+    float vel = 1.0f, holdLeft = 0.0f, age = 0.0f, ratio = 1.0f, at = 0.0f;
+    double travel = 0.0;
+    RkEnv amp;
+    u32 rng = 1;
+    float *ola0 = nullptr, *ola1 = nullptr, *out0 = nullptr, *out1 = nullptr, *prev = nullptr;
+};
+struct Gran
+{
+    GrVoice v[GR_VOICES];
+    float* mem = nullptr;
+    float pos = 0.0f, bands[8] = {}, lvl = 0.0f;
+};
+sk::RFFT<GR_MAXN>* GRF[4] = {};
+float* GRWIN[4][2] = {};                         // per size: the analysis window (Hann), the synthesis one (sine)
+float GRre[GR_MAXN / 2 + 1], GRim[GR_MAXN / 2 + 1], GRmag[GR_MAXN / 2 + 1], GRsh[GR_MAXN / 2 + 1], GRx[GR_MAXN];
+float GRpr[GR_MAXN / 2 + 1], GRpi[GR_MAXN / 2 + 1];      // the source's phases (unit vectors)
+
+inline float grRand (u32& s) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return (float) (s >> 8) * (1.0f / 16777216.0f); }
+
+void grInit (Gran& g)
+{
+    if (g.mem) return;
+    const int per = 2 * GR_MAXN + 2 * (GR_MAXN / 2) + (GR_MAXN / 2 + 1);
+    g.mem = (float*) std::calloc ((size_t) per * GR_VOICES, sizeof (float));
+    for (int i = 0; i < GR_VOICES; ++i)
+    {
+        float* m = g.mem + (size_t) i * per;
+        GrVoice& v = g.v[i];
+        v.ola0 = m; v.ola1 = m + GR_MAXN; v.out0 = m + 2 * GR_MAXN; v.out1 = v.out0 + GR_MAXN / 2; v.prev = v.out1 + GR_MAXN / 2;
+        v.rng = 0x1234567u + (u32) i * 7919u;
+    }
+    for (int z = 0; z < 4; ++z) if (! GRF[z])
+    {
+        const int N = GR_SIZES[z];
+        GRF[z] = new sk::RFFT<GR_MAXN>(); GRF[z]->init (N);
+        GRWIN[z][0] = (float*) std::malloc ((size_t) N * sizeof (float)); GRWIN[z][1] = (float*) std::malloc ((size_t) N * sizeof (float));
+        for (int j = 0; j < N; ++j)
+        {
+            const double u = ((double) j + 0.5) / (double) N;
+            GRWIN[z][0][j] = (float) (0.5 - 0.5 * std::cos (6.283185307179586 * u));
+            GRWIN[z][1][j] = (float) std::sin (3.141592653589793 * u);
+        }
+    }
+}
+
+void grStart (Gran& g, const Replik& r, const float* k, int note, int key, float vel, float hold)
+{
+    const int slot = r.slots[0];
+    if (slot < 0 || slot >= NSAMP || ! SAMP[slot].data) return;
+    grInit (g);
+    if (! g.mem) return;
+    int pick = -1; float oldest = -1.0f;
+    for (int i = 0; i < GR_VOICES; ++i) if (g.v[i].active && g.v[i].key == key) { pick = i; break; }
+    if (pick < 0) for (int i = 0; i < GR_VOICES; ++i) if (! g.v[i].active) { pick = i; break; }
+    if (pick < 0) for (int i = 0; i < GR_VOICES; ++i) if (g.v[i].age > oldest) { oldest = g.v[i].age; pick = i; }
+    GrVoice& v = g.v[pick];
+    const Sample& s = SAMP[slot];
+    const int z = (int) clampf (k[RK_GWIN] * 4.0f, 0.0f, 3.0f);
+    const bool fresh = ! v.active || v.N != GR_SIZES[z];
+    if (fresh)
+    {
+        v.N = GR_SIZES[z]; v.H = v.N / 2; v.oi = v.H; v.frames = 0; v.travel = 0.0;
+        std::memset (v.ola0, 0, sizeof (float) * GR_MAXN); std::memset (v.ola1, 0, sizeof (float) * GR_MAXN);
+        v.amp.stage = 1; v.amp.v = 0.0f;
+    }
+    else v.amp.stage = 1;                         // (the same key again: its attack from where it is)
+    v.active = 1; v.key = key; v.vel = vel; v.age = 0.0f;
+    v.held = hold > 1000.0f; v.holdLeft = hold * SR;
+    v.ratio = semis ((float) (note - s.root) + (k[RK_TUNE] - 0.5f) * 48.0f);
+}
+
+void grRelease (Gran& g, int key)
+{
+    for (auto& v : g.v) if (v.active && v.key == key) { v.held = 0; v.holdLeft = 0.0f; }
+}
+
+// the next window of a voice: its hop's samples into out0 / out1
+void grFrame (Gran& g, GrVoice& v, const Sample& s, const float* k)
+{
+    const int N = v.N, H = v.H, nb = N / 2;
+    const int z = N == 2048 ? 0 : N == 4096 ? 1 : N == 8192 ? 2 : 3;
+    sk::RFFT<GR_MAXN>& F = *GRF[z];
+    const float* wa = GRWIN[z][0]; const float* ws = GRWIN[z][1];
+    const int len = s.len;
+    // where: the POSITION, what SPEED carried it, SCATTER (up to half a second either side)
+    const double spd = k[RK_GSPD] < 0.01f ? 0.0 : 0.004 * std::pow (250.0, (double) k[RK_GSPD]);
+    const float jit = k[RK_GJIT] * k[RK_GJIT];
+    double c = (double) k[RK_GPOS] * (double) len + v.travel + (double) ((grRand (v.rng) - 0.5f) * jit * s.rate);
+    v.travel += (double) H * spd * (double) (s.rate / SR);
+    double st = c - (double) (N / 2) * (double) (s.rate / SR);
+    st = std::fmod (st, (double) len); if (st < 0.0) st += (double) len;
+    int p = (int) st;
+    for (int j = 0; j < N; ++j) { GRx[j] = s.data[p] * wa[j]; if (++p >= len) p = 0; }
+    F.forward (GRx, GRre, GRim);
+    // the magnitudes, blurred into the last window's
+    const float blur = v.frames ? k[RK_GBLUR] * 0.97f : 0.0f;
+    for (int b = 0; b <= nb; ++b)
+    {
+        float m = std::sqrt (GRre[b] * GRre[b] + GRim[b] * GRim[b]);
+        if (m > 1e-12f) { GRpr[b] = GRre[b] / m; GRpi[b] = GRim[b] / m; } else { GRpr[b] = 1.0f; GRpi[b] = 0.0f; }
+        m = blur * v.prev[b] + (1.0f - blur) * m;
+        v.prev[b] = m; GRmag[b] = m;
+    }
+    // to the note's pitch (and SHIMMER's octave above it)
+    const float r = v.ratio, shim = k[RK_GSHIM];
+    for (int b = 0; b <= nb; ++b)
+    {
+        const float q = (float) b / r;
+        float m = 0.0f;
+        if (q < (float) nb) { const int i = (int) q; const float f = q - (float) i; m = GRmag[i] + f * (GRmag[i + 1] - GRmag[i]); }
+        if (shim > 0.001f) { const float q2 = q * 0.5f; const int i = (int) q2; const float f = q2 - (float) i; m += shim * (GRmag[i] + f * (GRmag[i + 1] - GRmag[i])); }
+        GRsh[b] = m;
+    }
+    GRsh[0] = 0.0f; GRsh[nb] = 0.0f;
+    // the screen: eight bands (log), of the voice just made
+    for (int q = 0; q < 8; ++q)
+    {
+        const int b0 = (int) (2.0f * std::exp2 ((float) q * (float) (std::log2 ((double) nb / 2.0) / 8.0))), b1 = (int) (2.0f * std::exp2 ((float) (q + 1) * (float) (std::log2 ((double) nb / 2.0) / 8.0)));
+        float a = 0.0f; for (int b = b0; b < b1 && b < nb; ++b) a += GRsh[b];
+        g.bands[q] = std::fmax (g.bands[q] * 0.6f, std::log10 (1.0f + a / (float) std::max (1, b1 - b0) * 40.0f / (float) N * 64.0f));
+    }
+    // the phases: the sample's own turned by SMEAR's share of a random turn; one set a side (WIDTH)
+    const float smear = k[RK_GSMR], wide = k[RK_GWIDE];
+    const float gain = 1.633f / std::sqrt (std::fmax (0.25f, r));
+    for (int side = 0; side < (wide > 0.005f ? 2 : 1); ++side)
+    {
+        for (int b = 1; b < nb; ++b)
+        {
+            const float m = GRsh[b];
+            if (m <= 0.0f) { GRre[b] = GRim[b] = 0.0f; continue; }
+            const float th = grRand (v.rng) * smear;
+            const float c = sk::cos2pi (th), sn = sk::sin2pi (th);
+            float ur = c, ui = sn;
+            if (smear < 0.999f)
+            {
+                // (the source's phase at the bin the magnitude came from, turned)
+                int sb = (int) ((float) b / r + 0.5f); if (sb > nb) sb = nb;
+                ur = GRpr[sb] * c - GRpi[sb] * sn; ui = GRpr[sb] * sn + GRpi[sb] * c;
+            }
+            GRre[b] = m * ur; GRim[b] = m * ui;
+        }
+        GRre[0] = GRim[0] = 0.0f; GRre[nb] = GRim[nb] = 0.0f;
+        F.inverse (GRre, GRim, GRx);
+        float* ola = side ? v.ola1 : v.ola0;
+        for (int j = 0; j < N; ++j) ola[j] += GRx[j] * ws[j] * gain;
+        float* out = side ? v.out1 : v.out0;
+        std::memcpy (out, ola, sizeof (float) * (size_t) H);
+        std::memmove (ola, ola + H, sizeof (float) * (size_t) (N - H));
+        std::memset (ola + (N - H), 0, sizeof (float) * (size_t) H);
+    }
+    if (wide <= 0.005f) std::memcpy (v.out1, v.out0, sizeof (float) * (size_t) H);
+    v.frames++; v.oi = 0;
+    g.pos = (float) (std::fmod (c, (double) len) / (double) len); if (g.pos < 0.0f) g.pos += 1.0f;
+}
+
+void grRender (Gran& g, const Replik& r, const float* k, float* mid, float* side, int n)
+{
+    if (! g.mem) return;
+    const int slot = r.slots[0];
+    if (slot < 0 || slot >= NSAMP || ! SAMP[slot].data) { for (auto& v : g.v) v.active = 0; return; }
+    const Sample& s = SAMP[slot];
+    const float atk = 1.0f / (SR * (0.002f + 4.0f * k[RK_ATK] * k[RK_ATK]));
+    const bool holdD = k[RK_DEC] >= 0.98f;
+    const float decC = std::exp (-1.0f / ((0.05f * std::pow (200.0f, k[RK_DEC])) * SR));
+    const float relC = std::exp (-1.0f / ((0.05f * std::pow (160.0f, k[RK_GREL])) * SR));
+    const float sus = holdD ? 1.0f : 0.0f, wide = k[RK_GWIDE];
+    float pk = 0.0f;
+    for (auto& v : g.v)
+    {
+        if (! v.active) continue;
+        for (int i = 0; i < n; ++i)
+        {
+            if (! v.held && v.holdLeft > 0.0f) { v.holdLeft -= 1.0f; if (v.holdLeft <= 0.0f && v.amp.stage) v.amp.stage = 4; }
+            const float e = rkTick (v.amp, atk, decC, sus, relC);
+            if (v.oi >= v.H) grFrame (g, v, s, k);
+            const float a = v.out0[v.oi], b = v.out1[v.oi]; v.oi++;
+            const float amp = e * (0.4f + 0.6f * v.vel) * 0.7f;
+            mid[i] += 0.5f * (a + b) * amp;
+            side[i] += 0.5f * (a - b) * amp * wide;
+            pk = std::fmax (pk, std::fabs (a) * amp);
+        }
+        v.age += (float) n;
+        if (v.amp.stage == 0) v.active = 0;
+    }
+    g.lvl = pk;
 }
 
 // ============================================================================ JUNO (0.2.0)
@@ -606,6 +811,7 @@ struct KTrack
     int tGate, tHeld, tNote; float tHoldLeft;
     Mutant mu;
     Replik rk;
+    Gran gr;
     // the strip
     sk::Ms20Filter flt; float fcS = -1.0f, resS = 0.0f; int ftOn = 0;
     float volS = -1.0f, panS = 0.5f, drvS = 0.0f;
@@ -682,6 +888,9 @@ void setMachine (int t, int km)
     for (auto& v : k.mu.v) v.active = 0;
     for (auto& v : k.rk.v) v.active = 0;
     for (auto& v : k.ju.v) v.active = 0;
+    for (auto& v : k.gr.v) v.active = 0;
+    // (0.3.0) another machine: its own settings start from nothing (the page sends them all), not the last one's
+    if (km != k.machine) std::memset (k.kp, 0, sizeof (k.kp));
     k.machine = km;
     if (isImp (km)) tk.p[sk::P_MACH] = sk::machineVal (impMachine (km));
     if (km == KM_TAURUS) { taurus_reset (t); float d[8]; taurus_defaults (d); for (int i = 0; i < 8; ++i) k.kp[i] = d[i]; }
@@ -861,7 +1070,8 @@ void noteOn (int t, int midi, float vel, float holdSec, int pad)
     if (pad) holdSec = sk::HOLD_OPEN;
     const int key = midi;
     // the quantiser on the machines of KOLLEKTIV's own (IMPAKT's quantise themselves): the scale, or the chord followed
-    if (! isImp (k.machine) && k.st[S_QUANT] >= 0.5f && ! (k.machine == KM_REPLIK && k.kp[RK_KIT] >= 0.5f))
+    // (0.3.0: not REPLIK8's: its notes are the scale's degrees from the sample's own pitch, as the page sends them)
+    if (! isImp (k.machine) && k.st[S_QUANT] >= 0.5f && k.machine != KM_REPLIK)
     {
         const u32 qm = E.quantMask();
         if (qm && qm != 0xFFFu) midi = (int) std::lround ((float) midi + sk::qPitch (0.0f, mtof ((float) midi), qm));
@@ -876,7 +1086,12 @@ void noteOn (int t, int midi, float vel, float holdSec, int pad)
         return;
     }
     if (k.machine == KM_MUTANT) { muStart (k.mu, k.kp, midi, key, vel, holdSec); k.hits++; return; }
-    if (k.machine == KM_REPLIK) { rkStart (k.rk, k.kp, midi, key, vel, holdSec); k.hits++; return; }
+    if (k.machine == KM_REPLIK)
+    {
+        if (k.kp[RK_GRAN] >= 0.5f) grStart (k.gr, k.rk, k.kp, midi, key, vel, holdSec);
+        else rkStart (k.rk, k.kp, midi, key, vel, holdSec);
+        k.hits++; return;
+    }
     if (k.machine == KM_JUNO) { juStart (k.ju, k.kp, midi, key, vel, holdSec); k.hits++; return; }
     impNoteOn (t, midi, vel, holdSec, pad);
 }
@@ -887,7 +1102,7 @@ void noteOff (int t, int midi)
     KTrack& k = T[t];
     if (k.machine == KM_TAURUS) { if (k.tGate && k.tHeld && k.tNote == midi) { taurus_gate (t, 0); k.tGate = 0; k.tHeld = 0; } return; }
     if (k.machine == KM_MUTANT) { muRelease (k.mu, midi); return; }
-    if (k.machine == KM_REPLIK) { rkRelease (k.rk, midi); return; }
+    if (k.machine == KM_REPLIK) { rkRelease (k.rk, midi); grRelease (k.gr, midi); return; }
     if (k.machine == KM_JUNO) { juRelease (k.ju, midi); return; }
     // (IMPAKT's: the voice holding this key, if it still does: a key let go after another was pressed leaves the new one)
     impNoteOff (t, midi);
@@ -904,6 +1119,7 @@ void allOff()
         for (auto& v : k.mu.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; v.stage = 2; }
         for (auto& v : k.rk.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; if (v.amp.stage) v.amp.stage = 4; }
         for (auto& v : k.ju.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; v.stage = 3; }
+        for (auto& v : k.gr.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; if (v.amp.stage) v.amp.stage = 4; }
     }
 }
 
@@ -1027,7 +1243,10 @@ void renderChunk (int n, float* L, float* R)
                 break;
             }
             case KM_MUTANT: muRender (k.mu, k.kp, k.mid, n); break;
-            case KM_REPLIK: rkRender (k.rk, k.kp, k.mid, n); break;
+            case KM_REPLIK:
+                rkRender (k.rk, k.kp, k.mid, n);
+                grRender (k.gr, k.rk, k.kp, k.mid, k.side, n);
+                break;
             default: break;
         }
         // (IMPAKT's tracks keep their own: a machine changed away from CHOIR still lets its SPACE ring out)
@@ -1269,6 +1488,13 @@ EXPORT(kv_track_info)  const float* kv_track_info (int t)
     {
         int n = 0; for (auto& v : k.rk.v) if (v.active) ++n;
         INFO[4] = (float) n; INFO[5] = k.rk.pos; INFO[6] = (float) k.rk.posSlot;
+        if (k.kp[kv::RK_GRAN] >= 0.5f)
+        {
+            // GRANULAR: its voices, where the newest reads, eight bands of its spectrum
+            int g = 0; for (auto& v : k.gr.v) if (v.active) ++g;
+            INFO[4] = (float) g; INFO[5] = k.gr.pos; INFO[7] = 1.0f;
+            for (int q = 0; q < 8; ++q) { INFO[8 + q] = g ? k.gr.bands[q] : 0.0f; k.gr.bands[q] *= 0.9f; }
+        }
     }
     else if (k.machine == kv::KM_TAURUS) { INFO[4] = (float) k.tGate; INFO[5] = (float) k.tNote; }
     else if (k.machine == kv::KM_JUNO)

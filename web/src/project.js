@@ -10,7 +10,7 @@ export const LENS = [16, 32, 64];
 export function newTrack(mid, preset) {
   const d = machineDefaults(mid);
   const t = { m: mid, preset: null, ip: d.ip, kp: d.kp, st: STRIP_DEFAULT.slice(), oct: 0, len: 16, steps: {}, locks: {}, smp: [], by: null, c: null, algo: null };
-  if (mid === 'REPLIK8') { t.smp = KITS.CLASSIC.map(p => 'kit:' + p.file); t.kit = 'CLASSIC'; t.kp[15] = 1; }
+  if (mid === 'REPLIK8') { t.smp = KITS.CLASSIC.map(p => 'kit:' + p.file); t.kit = 'CLASSIC'; t.kp[15] = 1; t.rm = 'KIT'; }
   if (preset) applyPreset(t, preset);
   return t;
 }

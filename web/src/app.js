@@ -3,7 +3,8 @@
 import * as audio from './audio.js';
 import * as store from './store.js';
 import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, MASTER_PAGES, SCALES, scaleOf, degToSemi, NOTE_NAMES, KITS, G, G_DEFAULT, PEOPLE_COLORS, EP_LABELS,
-  ALGO_PAGES, algoFmt } from './defs.js';
+  ALGO_PAGES, algoFmt, RK, RK_MODES, replikPages, SYNC_BEATS, SLICE_DIVS, GRAN_DEFAULT, machineDefaults } from './defs.js';
+import * as ST from './sampletools.js';
 import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT,
   LOCKABLE, getLock, setLock, clearLock, clearLocks, hasLocks, algoOn } from './project.js';
 import { plan as algoPlan, stepEvents, bake as algoBake, DIVS, PHRASES } from './algo.js';
@@ -40,47 +41,177 @@ const S = {
   algoPage: {}, algoFx: { last: -1, at: 0, i: -1 },
 };
 const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
+if (/[?&]local\b/.test(location.search)) window.__kv = { S, get slotOf() { return slotOf; } };   // (local tests)
 const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO' };
 const tr = () => S.p.tracks[S.sel];
 const mach = () => machineOf(tr().m);
 const isKit = (t = tr()) => t.m === 'REPLIK8' && t.kp[15] >= 0.5;
+// (0.3.0) REPLIK8's mode, and the pages a track's SOUND has
+const rmOf = (t = tr()) => t.m !== 'REPLIK8' ? null : (t.rm || (t.kp[15] >= 0.5 ? 'KIT' : 'SAMPLER'));
+const pagesFor = (t = tr()) => t.m === 'REPLIK8' ? replikPages(rmOf(t)) : machineOf(t.m).pages;
+const midv = (i, n) => (i + 0.5) / n;
+const SYNC_DEF = { mode: 0, beats: midv(5, 12), sens: 0.5 };
+const syncOf = t => { const y = { ...SYNC_DEF, ...(t.sync || {}) }; return { mode: Math.min(2, Math.floor(y.mode * 3)), beats: SYNC_BEATS[Math.min(11, Math.floor(y.beats * 12))], sens: y.sens }; };
+const SLICE_DEF = { mode: 0, sens: 0.5, div: midv(2, 5), beats: midv(5, 12) };
 
 // ------------------------------------------------------------------------------------------------ the engine side
+// The samples as the engine has them: a slot each (128). A key names a sample and what was done to it: 'kit:<file>',
+// 'smp:<hash>', and (0.3.0) 'smp:<hash>#sl=<a>-<b>' (a slice, in frames) or 'smp:<hash>#st=<ratio>,<sens>' (stretched
+// to the tempo). A slot no track uses any more is the first to be given again.
 const slotOf = new Map();           // sample key -> engine slot
 const peaksOf = new Map();          // sample key -> 128 peaks (the screen)
-let nextSlot = 0;
+const durOf = new Map();            // a sample's base key -> its length (s)
+const slotKey = new Array(128).fill(null), slotUsed = new Array(128).fill(0);
+let slotClock = 0;
+const loading = new Map();          // key -> its load (a promise)
+const derived = new Map();          // key -> { data, rate } (slices, stretches: made once)
 function sampleUrl(key) {
+  key = key.split('#')[0];
   if (key.startsWith('kit:')) return key.slice(4);
   if (key.startsWith('smp:')) { const s = S.p.samples[key.slice(4)]; return s && s.url; }
   return null;
 }
+const sampleMeta = key => { const b = key.split('#')[0]; return b.startsWith('smp:') ? (S.p.samples[b.slice(4)] || {}) : {}; };
+function durOfKey(key) { if (!key) return 0; const b = key.split('#')[0]; return sampleMeta(b).dur || durOf.get(b) || 0; }
+// the key a track's pad plays now (SAMPLER with SYNC on STRETCH: the stretch for the project's tempo)
+function effKey(t, pad) {
+  const key = t.smp[pad]; if (!key) return null;
+  if (rmOf(t) === 'SAMPLER' && pad === 0) {
+    const sy = syncOf(t), dur = durOfKey(key);
+    if (sy.mode === 2 && dur) { const r = (sy.beats * 60 / S.p.bpm) / dur; if (Math.abs(r - 1) > 0.002) return key.split('#')[0] + '#st=' + r.toFixed(4) + ',' + sy.sens.toFixed(2); }
+  }
+  return key;
+}
+function liveKeys() {
+  const L = new Set();
+  for (const t of S.p.tracks) if (t.m === 'REPLIK8') for (let p = 0; p < (isKit(t) ? 16 : 1); p++) { const k = effKey(t, p); if (k) L.add(k); }
+  return L;
+}
+function allocSlot(key) {
+  if (slotOf.has(key)) { slotUsed[slotOf.get(key)] = ++slotClock; return slotOf.get(key); }
+  const live = liveKeys();
+  let best = -1, bu = Infinity;
+  for (let i = 0; i < 128; i++) {
+    if (slotKey[i] === null) { best = i; break; }
+    if (!live.has(slotKey[i]) && slotUsed[i] < bu) { bu = slotUsed[i]; best = i; }
+  }
+  if (best < 0) best = 0;
+  if (slotKey[best] !== null) { slotOf.delete(slotKey[best]); loading.delete(slotKey[best]); }
+  slotKey[best] = key; slotOf.set(key, best); slotUsed[best] = ++slotClock;
+  return best;
+}
+async function sampleData(key) {
+  const [base, op] = key.split('#');
+  const url = sampleUrl(base); if (!url) throw new Error('no sample');
+  const s = await audio.decode(url);
+  durOf.set(base, s.data.length / s.rate);
+  if (!op) return s;
+  if (derived.has(key)) return derived.get(key);
+  let data = s.data;
+  if (op.startsWith('sl=')) { const [a, b] = op.slice(3).split('-').map(Number); data = ST.cut(s.data, a, b, s.rate); }
+  else if (op.startsWith('st=')) { const [r, sens] = op.slice(3).split(',').map(Number); data = ST.stretch(s.data, s.rate, r, sens); }
+  const out = { data, rate: s.rate };
+  derived.set(key, out);
+  if (derived.size > 80) derived.delete(derived.keys().next().value);
+  return out;
+}
 async function ensureSample(key) {
   if (!key) return -1;
-  if (slotOf.has(key)) return slotOf.get(key);
-  const slot = nextSlot++ % 128;
-  slotOf.set(key, slot);
-  const url = sampleUrl(key);
-  if (!url) return -1;
-  try {
-    const s = await audio.decode(url);
-    const info = key.startsWith('smp:') ? S.p.samples[key.slice(4)] || {} : {};
-    audio.loadSlot(slot, s, info.root || 60, 0, 0);
-    const P = 128, pk = new Float32Array(P), n = s.data.length; let mx = 1e-6;
-    for (let i = 0; i < P; i++) { let m = 0; for (let j = Math.floor(i * n / P); j < Math.floor((i + 1) * n / P); j++) m = Math.max(m, Math.abs(s.data[j])); pk[i] = m; mx = Math.max(mx, m); }
-    for (let i = 0; i < P; i++) pk[i] /= mx;
-    peaksOf.set(key, pk);
-  } catch (e) { console.warn('sample', key, e); slotOf.delete(key); return -1; }
+  if (slotOf.has(key) && loading.has(key)) { try { await loading.get(key); } catch (e) { return -1; } slotUsed[slotOf.get(key)] = ++slotClock; return slotOf.has(key) ? slotOf.get(key) : -1; }
+  const slot = allocSlot(key);
+  const p = (async () => {
+    const s = await sampleData(key);
+    if (slotKey[slot] !== key) return;
+    audio.loadSlot(slot, s, sampleMeta(key).root || 60, 0, 0);
+    peaksOf.set(key, ST.peaks(s.data, 128));
+  })();
+  loading.set(key, p);
+  try { await p; } catch (e) { console.warn('sample', key, e); if (slotKey[slot] === key) { slotKey[slot] = null; slotOf.delete(key); } loading.delete(key); return -1; }
   return slot;
+}
+// a whole sample's peaks (the slicer's waveform)
+const srcPeaks = new Map();
+async function sourcePeaks(key, P = 600) {
+  const base = key.split('#')[0];
+  if (srcPeaks.has(base)) return srcPeaks.get(base);
+  const s = await audio.decode(sampleUrl(base));
+  const r = { pk: ST.peaks(s.data, P), len: s.data.length, rate: s.rate };
+  srcPeaks.set(base, r);
+  return r;
 }
 async function pushSamples(i) {
   const t = S.p.tracks[i];
   if (t.m !== 'REPLIK8') return;
   for (let pad = 0; pad < 16; pad++) {
-    const key = t.smp[isKit(t) ? pad : 0];
+    const key = effKey(t, isKit(t) ? pad : 0);
     const slot = key ? await ensureSample(key) : -1;
     if (S.p.tracks[i] !== t) return;
     audio.send({ type: 'slot', t: i, pad, slot });
   }
+}
+// SYNC (SAMPLER): PITCH sets the speed that brings the sample's beats onto the tempo; STRETCH loads the stretch made
+// for it (effKey). Again when the tempo moves
+function syncSpeed(t) {
+  const sy = syncOf(t), dur = durOfKey(t.smp[0]);
+  if (rmOf(t) !== 'SAMPLER' || sy.mode !== 1 || !dur) return 0;
+  return clamp(0.5 + Math.log2(dur / (sy.beats * 60 / S.p.bpm)) / 8, 0.002, 1);
+}
+async function applySync(i) {
+  const t = S.p.tracks[i]; if (!t || t.m !== 'REPLIK8') return;
+  if (t.smp[0] && !durOfKey(t.smp[0])) { try { await sampleData(t.smp[0].split('#')[0]); } catch (e) { return; } }
+  const v = syncSpeed(t);
+  if (Math.abs((t.kp[RK.SPEED] || 0) - v) > 1e-6) { t.kp[RK.SPEED] = v; audio.send({ type: 'p', src: 'kp', t: i, key: RK.SPEED, v }); }
+  if (rmOf(t) === 'SAMPLER' && syncOf(t).mode === 2) toast('STRETCHING TO ' + Math.round(S.p.bpm) + ' BPM');
+  pushSamples(i);
+}
+function tempoMoved() {
+  S.p.tracks.forEach((t, i) => { if (rmOf(t) === 'SAMPLER' && syncOf(t).mode === 1) { const v = syncSpeed(t); t.kp[RK.SPEED] = v; audio.send({ type: 'p', src: 'kp', t: i, key: RK.SPEED, v }); } });
+  clearTimeout(S.tempoT);
+  S.tempoT = setTimeout(() => S.p.tracks.forEach((t, i) => { if (rmOf(t) === 'SAMPLER' && syncOf(t).mode === 2) applySync(i); }), 450);
+}
+// a loop on step 1, as long as its beats (the track as long as it needs, 64 steps at most)
+function layLoop(t, i) {
+  const L = Math.min(64, syncOf(t).beats * 4);
+  if (t.len < L) setLength(t, LENS.find(x => x >= L) || 64);
+  t.steps = { 0: [[0, 0.9, L]] }; t.locks = {};
+  pushSeq(i);
+}
+// REPLIK8's mode: what the engine is told (pads or keys, the spectral voice), the envelope the mode starts from
+function setMode(t, mode) {
+  const d = machineDefaults('REPLIK8').kp;
+  for (let q = 0; q < d.length; q++) if (t.kp[q] === undefined) t.kp[q] = d[q];
+  const was = rmOf(t);
+  t.rm = mode;
+  t.kp[RK.KIT] = mode === 'SLICER' || mode === 'KIT' ? 1 : 0;
+  t.kp[RK.GRAN] = mode === 'GRANULAR' ? 1 : 0;
+  if (mode !== 'SAMPLER') t.kp[RK.SPEED] = 0;
+  if (mode === 'GRANULAR' && was !== 'GRANULAR') { t.kp[RK.ATK] = GRAN_DEFAULT[5]; t.kp[RK.DEC] = GRAN_DEFAULT[6]; }
+  if (mode !== 'GRANULAR' && was === 'GRANULAR') { t.kp[RK.ATK] = 0; t.kp[RK.DEC] = 0.98; }
+}
+// SLICER: the slices of its sample (at its transients, the strongest sixteen, or on a grid), onto the pads
+async function makeSlices(t, i, layout) {
+  const sl = t.slices = { ...SLICE_DEF, ...(t.slices || {}) };
+  if (!sl.src) return;
+  const s = await audio.decode(sampleUrl(sl.src));
+  if (sl.mode >= 0.5) sl.pts = ST.grid(s.data.length, SLICE_DIVS[Math.min(4, Math.floor(sl.div * 5))]);
+  else sl.pts = ST.strongest(s.data, s.rate, ST.onsets(s.data, s.rate, sl.sens), 16);
+  slicesToPads(t, s.data.length);
+  if (layout) slicesToSteps(t);
+  pushTrack(i); touched(i);
+}
+function slicesToPads(t, len) {
+  const sl = t.slices, P = sl.pts;
+  sl.len = len;
+  t.smp = P.map((a, j) => sl.src + '#sl=' + a + '-' + (j + 1 < P.length ? P[j + 1] : len));
+  t.kit = null;
+}
+// the slices on the steps, each where it falls in the loop (BEATS long): the loop plays again, now at any tempo
+function slicesToSteps(t) {
+  const sl = t.slices; if (!sl || !sl.pts) return;
+  const beats = SYNC_BEATS[Math.min(11, Math.floor(sl.beats * 12))], L = Math.min(64, beats * 4);
+  setLength(t, LENS.find(x => x >= L) || 64);
+  t.steps = {}; t.locks = {};
+  sl.pts.forEach((a, j) => { const st = Math.round(a / sl.len * beats * 4); if (st < t.len && !t.steps[st]) t.steps[st] = [[j, 0.85, 1]]; });
 }
 function pushTrack(i) {
   audio.send({ type: 'bulk', list: trackBulk(S.p, i) });
@@ -115,6 +246,8 @@ function getV(k, i = S.sel) {
   if (k.src === 'g') return S.p.g[k.key] ?? 0;
   if (k.src === 'tr' && k.key === 'oct') return (t.oct + 3) / 6;
   if (k.src === 'al') return (t.algo && t.algo[k.key]) ?? 0;
+  if (k.src === 'sy') return (t.sync && t.sync[k.key]) ?? SYNC_DEF[k.key];
+  if (k.src === 'sl') return (t.slices && t.slices[k.key]) ?? SLICE_DEF[k.key];
   return 0;
 }
 function setV(k, v, i = S.sel) {
@@ -124,6 +257,15 @@ function setV(k, v, i = S.sel) {
   else if (k.src === 'g') S.p.g[k.key] = v;
   else if (k.src === 'tr' && k.key === 'oct') { t.oct = Math.round(v * 6) - 3; pushSeq(i); touched(i); return; }
   else if (k.src === 'al') { if (t.algo) { t.algo[k.key] = v; pushSeq(i); touched(i); } return; }
+  else if (k.src === 'sy') {
+    const was = syncOf(t).mode;
+    t.sync = { ...SYNC_DEF, ...(t.sync || {}), [k.key]: v };
+    // (SYNC switched on, nothing on the steps yet: the loop laid on step 1, as long as its beats)
+    if (was === 0 && syncOf(t).mode > 0 && !Object.keys(t.steps).length) layLoop(t, i);
+    clearTimeout(S.syncT); S.syncT = setTimeout(() => applySync(i), k.key === 'mode' ? 0 : 200);
+    touched(i); return;
+  }
+  else if (k.src === 'sl') { t.slices = { ...SLICE_DEF, ...(t.slices || {}), [k.key]: v }; touched(i); return; }
   audio.send({ type: 'p', src: k.src, t: i, key: k.key, v });
   if (k.src === 'st' && k.key === 9) pushSeq(i);
   touched(k.src === 'g' ? null : i);
@@ -135,6 +277,7 @@ function fmtV(k, v, i = S.sel) {
     return L ? (k.fmtx === 'epb' ? L.b[idx] : L.c[idx]) : String(idx);
   }
   if (k.src === 'al') return algoFmt(k.key, v, S.p.tracks[i].algo || {});
+  if (k.src === 'sl') return k.key === 'sens' ? Math.round(v * 100) + '%' : k.key === 'div' ? SLICE_DIVS[Math.min(4, Math.floor(v * 5))] + ' SLICES' : SYNC_BEATS[Math.min(11, Math.floor(v * 12))] + ' BEATS';
   return k.fmt ? k.fmt(v) : Math.round(v * 100) + '%';
 }
 
@@ -295,7 +438,8 @@ function buildShell() {
       h('button', { class: 'play', onclick: togglePlay }, h('i')),
     ),
     h('nav', { class: 'tracks' }),
-    h('section', { class: 'screen' }, h('canvas'), h('div', { class: 'hd' }, h('b'), h('span')), h('div', { class: 'pop' }, h('small'), h('b'))),
+    h('section', { class: 'screen' }, h('canvas'), h('div', { class: 'hd' }, h('b'), h('span')), h('div', { class: 'pop' }, h('small'), h('b')),
+      h('button', { class: 'scrimp', onclick: e => { e.stopPropagation(); importSample(); } }, '+ SAMPLE')),
     h('main', { class: 'main' }),
     h('footer', { class: 'modes' },
       ...['MACH', 'SEQ', 'KEYS', 'SOUND', 'MIX'].map(m => { const b = h('button', { class: 'mode', 'data-m': m, onclick: () => { S.mode = m; render(); } }); b.innerHTML = ICON[m] + '<span>' + m + '</span>'; return b; }),
@@ -397,19 +541,25 @@ function renderMach(m) {
   const list = presetsOf(t.m);
   const box = h('div', { class: 'sounds' });
   if (t.m === 'REPLIK8') {
-    box.append(h('h3', {}, h('span', {}, 'KITS'), h('span', {}, isKit(t) ? 'KIT MODE' : 'MELODIC')));
-    box.append(h('div', { class: 'chips' }, Object.keys(KITS).map(k => h('button', { class: 'chip' + (isKit(t) && t.kit === k ? ' on' : ''), onclick: () => chooseKit(k) }, k, h('i', {}, '16 PADS')))));
+    const mode = rmOf(t);
+    box.append(h('h3', {}, h('span', {}, 'MODE'), h('span', {}, mode)));
+    box.append(h('div', { class: 'chips' }, RK_MODES.map(md => h('button', { class: 'chip' + (md === mode ? ' on' : ''), onclick: () => chooseMode(md) }, md))));
+    if (mode === 'KIT') {
+      box.append(h('h3', {}, h('span', {}, 'KITS'), h('span', {}, '16 PADS')));
+      box.append(h('div', { class: 'chips' }, Object.keys(KITS).map(k => h('button', { class: 'chip' + (t.kit === k ? ' on' : ''), onclick: () => chooseKit(k) }, k, h('i', {}, '16 PADS')))));
+    }
     const mine = Object.entries(S.p.samples || {});
     box.append(h('h3', {}, h('span', {}, 'SAMPLES'), h('span', {}, mine.length + ' IN THIS JAM')));
     const chips = h('div', { class: 'chips' });
+    const cur = mode === 'SLICER' ? (t.slices && t.slices.src) : (t.smp[0] || '').split('#')[0];
     for (const [hash, s] of mine) {
       const key = 'smp:' + hash;
-      const on = isKit(t) ? t.smp[S.padSel[S.sel] || 0] === key : t.smp[0] === key;
-      chips.append(h('button', { class: 'chip' + (on ? ' on' : ''), onclick: () => chooseSample(key) }, s.name || hash.slice(0, 6), h('i', {}, isKit(t) ? '→ PAD ' + ((S.padSel[S.sel] || 0) + 1) : 'MELODIC')));
+      const on = mode === 'KIT' ? t.smp[S.padSel[S.sel] || 0] === key : cur === key;
+      chips.append(h('button', { class: 'chip' + (on ? ' on' : ''), onclick: () => chooseSample(key) }, s.name || hash.slice(0, 6), h('i', {}, mode === 'KIT' ? '→ PAD ' + ((S.padSel[S.sel] || 0) + 1) : mode)));
     }
     chips.append(h('button', { class: 'chip', onclick: importSample }, '+ IMPORT', h('i', {}, 'WAV AIF MP3 M4A')));
     box.append(chips);
-    if (isKit(t)) box.append(h('p', { class: 'dim', style: 'font:18px var(--vt);margin:6px 0' }, 'In KEYS, tap a pad to pick it, then choose a sample to put on it.'));
+    if (mode === 'KIT') box.append(h('p', { class: 'dim', style: 'font:18px var(--vt);margin:6px 0' }, 'In KEYS, tap a pad to pick it, then choose a sample to put on it.'));
   }
   if (list.length) {
     box.append(h('h3', {}, h('span', {}, 'SOUNDS'), h('span', {}, list.length + (machineOf(t.m).id.match(/EPROM|HALO|CHOIR|SY·RAW|HEX/) ? ' · FROM IMPAKT' : ''))));
@@ -443,16 +593,34 @@ function choosePreset(p) {
 function chooseKit(k) {
   const t = tr();
   const wasKit = isKit(t);
-  t.kit = k; t.smp = KITS[k].map(p => 'kit:' + p.file); t.kp[15] = 1;
+  setMode(t, 'KIT');
+  t.kit = k; t.smp = KITS[k].map(p => 'kit:' + p.file);
   if (!wasKit) t.steps = {};
-  audio.send({ type: 'p', src: 'kp', t: S.sel, key: 15, v: 1 });
   pushTrack(S.sel); touched(S.sel); renderMain();
 }
+// a sample of the jam, as the mode takes it: SAMPLER and GRANULAR play it, SLICER cuts it, KIT puts it on the pad
 function chooseSample(key) {
-  const t = tr();
-  if (isKit(t)) { const pad = S.padSel[S.sel] || 0; t.smp[pad] = key; t.kit = null; }
+  const t = tr(), mode = rmOf(t);
+  if (mode === 'KIT') { const pad = S.padSel[S.sel] || 0; t.smp[pad] = key; t.kit = null; }
+  else if (mode === 'SLICER') { t.slices = { ...SLICE_DEF, ...(t.slices || {}), src: key }; makeSlices(t, S.sel, true).then(() => renderMain()); return; }
   else { t.smp = [key]; }
-  pushTrack(S.sel); touched(S.sel); renderMain(); audition();
+  pushTrack(S.sel); touched(S.sel); applySync(S.sel); renderMain(); audition();
+}
+// REPLIK8's mode changed on the MACH page: the sample it had goes along (a kit's first pad, a slicer's source)
+function chooseMode(mode) {
+  const t = tr(), was = rmOf(t);
+  if (mode === was) return;
+  const src = was === 'SLICER' ? (t.slices && t.slices.src) : (t.smp[0] && !t.smp[0].startsWith('kit:') ? t.smp[0].split('#')[0] : null);
+  const mine = src || Object.keys(S.p.samples || {}).map(h2 => 'smp:' + h2)[0] || null;
+  if (mode === 'KIT') { chooseKit(t.kit || 'CLASSIC'); return; }
+  if (!mine) { toast('IMPORT A SAMPLE FIRST'); return; }
+  setMode(t, mode);
+  if (was === 'KIT' || was === 'SLICER' || mode === 'SLICER') t.steps = {};
+  if (mode === 'SLICER') { t.slices = { ...SLICE_DEF, ...(t.slices || {}), src: mine }; makeSlices(t, S.sel, true).then(() => { renderTracks(); renderMain(); }); }
+  else { t.smp = [mine]; pushTrack(S.sel); applySync(S.sel); }
+  t.preset = (sampleMeta(mine).name) || t.preset;
+  touched(S.sel); renderMain();
+  popValue('REPLIK8', mode);
 }
 async function importSample() {
   // (iOS's picker greys out audio files whose type it does not tie to audio/* (WAV and AIFF from Files, iCloud): there
@@ -480,18 +648,63 @@ async function importSample() {
       let url = null;
       try { url = await store.uploadSample(S.pid, hash, new Blob([wav], { type: 'audio/wav' })); } catch (e) { toast('UPLOAD FAILED: ' + e.message); }
       if (!url) url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
-      const name = f.name.replace(/\.[^.]+$/, '').toUpperCase().slice(0, 16);
-      S.p.samples[hash] = { name, url, root: 60 };
-      const t = tr();
-      if (t.m !== 'REPLIK8') { chooseMachine('REPLIK8'); }
-      const tt = tr();
-      if (!isKit(tt)) { tt.kp[15] = 0; audio.send({ type: 'p', src: 'kp', t: S.sel, key: 15, v: 0 }); }
-      chooseSample('smp:' + hash);
-      pushSeq(S.sel);
+      const full = f.name.replace(/\.[^.]+$/, '');
+      const name = full.toUpperCase().slice(0, 16);
+      S.p.samples[hash] = { name, url, root: 60, dur: data.length / rate, bpm: ST.bpmFromName(full) || 0 };
+      audio.prime(url, { data, rate });
       toast('SAMPLE READY: ' + name);
+      loadAsSheet(hash);
     } catch (e) { toast('COULD NOT READ THIS FILE'); console.warn(e); }
   };
   inp.click();
+}
+// (0.3.0) a new sample: what to make of it. SAMPLER (on the keys, SYNC to the tempo), SLICER (onto the pads, laid on
+// the steps), GRANULAR (the spectral voice). On the selected track, made a REPLIK8 if it is not one
+function loadAsSheet(hash) {
+  const info = S.p.samples[hash]; if (!info) return;
+  const beats = ST.guessBeats(info.dur || 1, info.bpm, S.p.bpm);
+  const cv = h('canvas');
+  const opt = (mode, desc) => h('button', { class: 'loadas', onclick: () => { closeSheet(); loadAs(hash, mode); } }, h('b', {}, mode), h('span', {}, desc));
+  openSheet(h('div', {},
+    h('h3', {}, h('span', {}, 'LOAD AS · TRACK ' + (S.sel + 1)), h('button', { class: 'key', onclick: closeSheet }, '✕')),
+    h('p', { class: 'plh' }, info.name + ' · ' + (info.dur || 0).toFixed(2) + 's · ' + (info.bpm ? info.bpm + ' BPM · ' : '') + beats + ' BEATS'),
+    h('div', { class: 'wavebox' }, cv),
+    opt('SAMPLER', 'Played on the keys. SYNC brings it to the tempo, by pitch or by a stretch that keeps its hits.'),
+    opt('SLICER', 'Cut at its hits onto the pads, and laid on the steps: the loop, now at any tempo.'),
+    opt('GRANULAR', 'Frozen or stretched to forever: its spectrum, a pad on the keys.'),
+  ), 'loadsheet');
+  sourcePeaks('smp:' + hash).then(r => requestAnimationFrame(() => {
+    const P = new PixelScreen(cv, 2); P.clear();
+    for (let x = 0; x < P.W; x++) { const v = r.pk[Math.floor(x / P.W * r.pk.length)] || 0, hh = Math.max(1, Math.round(v * (P.H - 2))); P.rect(x, Math.floor((P.H - hh) / 2), 1, hh, AMBER); }
+  }));
+}
+async function loadAs(hash, mode) {
+  const key = 'smp:' + hash, info = S.p.samples[hash];
+  if (tr().m !== 'REPLIK8') { chooseMachine('REPLIK8'); }
+  const t = tr(), i = S.sel;
+  const beats = ST.guessBeats(info.dur || 1, info.bpm, S.p.bpm);
+  const bi = SYNC_BEATS.reduce((b, x, j) => Math.abs(x - beats) < Math.abs(SYNC_BEATS[b] - beats) ? j : b, 0);
+  const wasKit = isKit(t);
+  setMode(t, mode);
+  t.preset = info.name;
+  if (mode === 'SLICER') {
+    t.slices = { ...SLICE_DEF, src: key, beats: midv(bi, 12) };
+    await makeSlices(t, i, true);
+  } else {
+    t.smp = [key];
+    if (wasKit) t.steps = {};
+    if (mode === 'SAMPLER') {
+      // (a name that gives its tempo: a loop. SYNC on, by STRETCH, and laid on step 1)
+      t.sync = { ...SYNC_DEF, mode: info.bpm ? midv(2, 3) : 0, beats: midv(bi, 12) };
+      if (info.bpm && !Object.keys(t.steps).length) layLoop(t, i);
+    }
+    pushTrack(i); applySync(i);
+  }
+  touched(i);
+  S.mode = 'SOUND'; S.soundPage[i] = 0;
+  render();
+  popValue(mode, info.name);
+  if (!S.playing) setTimeout(() => audition(mode === 'SLICER' ? 0 : 0), 300);
 }
 function encodeWav(data, rate) {
   const n = data.length, b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
@@ -520,7 +733,12 @@ function midiOf(t, deg) {
 function degName(t, deg) {
   // (the HEX drums: their scale's degrees from their own pitch)
   if (machineOf(t.m).nr) return deg === 0 ? '0' : (deg > 0 ? '+' : '−') + Math.abs(deg);
-  if (isKit(t)) { const k = t.kit && KITS[t.kit]; if (k) return k[deg] ? k[deg].label : ''; const key = t.smp[deg]; return key ? (key.startsWith('smp:') ? ((S.p.samples[key.slice(4)] || {}).name || 'SMP') : key.split('/').pop().replace(/^\d+-|\.wav$/g, '').toUpperCase()) : '—'; }
+  if (isKit(t)) {
+    const k = t.kit && KITS[t.kit]; if (k) return k[deg] ? k[deg].label : '';
+    const key = t.smp[deg]; if (!key) return '—';
+    if (key.includes('#sl=')) return 'SLICE ' + (deg + 1);
+    return key.startsWith('smp:') ? ((S.p.samples[key.slice(4)] || {}).name || 'SMP') : key.split('/').pop().replace(/^\d+-|\.wav$/g, '').toUpperCase();
+  }
   const m = midiOf(t, deg);
   return NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
 }
@@ -688,7 +906,7 @@ function noteSheet(step, deg) {
   const i = S.sel, t = tr(), M = mach();
   const note = (t.steps[step] || []).find(x => x[0] === deg); if (!note) return;
   const vels = [0.3, 0.55, 0.8, 1], lens = M.tie ? [0, 1, 2, 4, 8, 16] : [1, 2, 3, 4, 6, 8, 16];
-  const pages = [...M.pages, ...STRIP_PAGES];
+  const pages = [...pagesFor(t), ...STRIP_PAGES];
   if (lockPage >= pages.length) lockPage = 0;
   const tabs = h('div', { class: 'row tabs' }), box = h('div', { class: 'knobs lockknobs' }), count = h('span', { class: 'red' });
   let kn = [];
@@ -808,10 +1026,10 @@ audio.onRec(d => {
 // ---- SOUND: the machine's pages and the strip's, eight encoders each
 let knobEls = [];
 function renderSound(m) {
-  const M = mach();
-  const pages = [...M.pages, ...STRIP_PAGES];
+  const pages = [...pagesFor(), ...STRIP_PAGES];
   const pi = Math.min(S.soundPage[S.sel] || 0, pages.length - 1);
   const sub = h('div', { class: 'sub' }, pages.map((p, i) => h('button', { class: 'key' + (i === pi ? ' on' : ''), onclick: () => { S.soundPage[S.sel] = i; renderMain(); } }, p.id)));
+  if (pages[pi].custom === 'slices') return renderSlices(m, sub, pages[pi]);
   const knobs = pages[pi].knobs;
   const box = h('div', { class: 'knobs' });
   knobEls = [];
@@ -823,6 +1041,103 @@ function renderSound(m) {
   }
   m.append(sub, box);
   requestAnimationFrame(() => knobEls.forEach(k => k.draw()));
+}
+// (0.3.0) SLICER's page: the sample and its cuts, to hear and to correct. A tap hears the slice under the finger, a
+// line dragged moves its cut, a double tap cuts there, a line held long goes away. TRANSIENTS or GRID, how many, the
+// loop's length in beats (where → STEPS lays the slices)
+let sliceEd = null, sliceSel = 0;
+function renderSlices(m, sub, page) {
+  const t = tr(), i = S.sel, sl = t.slices;
+  m.append(sub);
+  sliceEd = null;
+  if (!sl || !sl.src || !sl.pts) { m.append(h('p', { class: 'plh', style: 'padding:12px' }, 'No sample to slice yet: tap + SAMPLE on the screen.')); return; }
+  const grid = (sl.mode ?? 0) >= 0.5;
+  const redo = layout => makeSlices(t, i, layout).then(() => { if (S.mode === 'SOUND') renderMain(); });
+  const row = h('div', { class: 'sub tight' },
+    h('button', { class: 'key seg' + (grid ? '' : ' on'), onclick: () => { if (grid) { sl.mode = 0; redo(true); } } }, 'TRANSIENTS'),
+    h('button', { class: 'key seg' + (grid ? ' on' : ''), onclick: () => { if (!grid) { sl.mode = 1; redo(true); } } }, 'GRID'),
+    h('span', { class: 'sp' }),
+    h('span', { class: 'lab' }, sl.pts.length + ' SLICES'),
+    h('button', { class: 'key', onclick: () => { slicesToSteps(t); pushSeq(i); touched(i); popValue('SLICES', 'ON THE STEPS'); } }, '→ STEPS'));
+  const cv = h('canvas');
+  const ed = h('div', { class: 'sled' }, cv, h('small', {}, 'TAP: HEAR · DRAG A LINE: MOVE · DOUBLE-TAP: CUT · HOLD A LINE: REMOVE'));
+  const box = h('div', { class: 'knobs mini one' });
+  knobEls = [];
+  const ks = [grid ? { label: 'DIVISIONS', src: 'sl', key: 'div', steps: 5 } : { label: 'SENSITIVITY', src: 'sl', key: 'sens' }, { label: 'BEATS', src: 'sl', key: 'beats', steps: 12 }, ...page.knobs.slice(0, 2)];
+  for (const k of ks) {
+    const el = makeKnob(k, () => i, k.src === 'sl' ? { done: () => redo(true) } : null);
+    box.append(el.el); knobEls.push(el);
+  }
+  m.append(row, ed, box);
+  let P = null, src = null;
+  const minGap = () => Math.round(0.02 * (src ? src.rate : 44100));
+  const draw = () => {
+    if (!P || !src || !cv.isConnected) return;
+    P.clear();
+    const W = P.W, H = P.H, pts = sl.pts, len = sl.len || src.len;
+    const xOf = a => Math.round(a / len * (W - 1));
+    // the playing slice (the engine's newest voice reads its slot)
+    const info = S.tick && S.tick.tr ? S.tick.tr.subarray(i * TRI, i * TRI + TRI) : null;
+    let playing = -1;
+    if (info && info[4] > 0) for (let q = 0; q < pts.length; q++) if (slotOf.get(effKey(t, q)) === (info[6] | 0)) playing = q;
+    for (let q = 0; q < pts.length; q++) {
+      const xa = xOf(pts[q]), xb = q + 1 < pts.length ? xOf(pts[q + 1]) : W;
+      if (q === sliceSel) P.rect(xa, 0, Math.max(1, xb - xa), H, '#2a1d00');
+      if (q === playing) P.dither(xa, 0, Math.max(1, xb - xa), H, '#3a2800', Math.floor(performance.now() / 60) & 1);
+      for (let x = xa; x < xb; x++) {
+        const v = src.pk[Math.floor(x / W * src.pk.length)] || 0, hh = Math.max(1, Math.round(v * (H - 12)));
+        P.rect(x, 8 + Math.floor((H - 8 - hh) / 2), 1, hh, q === sliceSel || q === playing ? AMBER : '#8a5f00');
+      }
+    }
+    for (let q = 0; q < pts.length; q++) {
+      const x = xOf(pts[q]);
+      P.rect(x, 0, 1, H, q === dragI ? RED : q === sliceSel ? '#fff' : '#ffd36b');
+      P.text(String(q + 1), x + 2, 1, q === sliceSel ? '#fff' : AMBER, 1);
+    }
+  };
+  let dragI = -1, moved = false, lp = null, tapAt = 0, tapX = -99;
+  const posAt = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, w: r.width }; };
+  const nearLine = (x, w) => { let best = -1, bd = 14; sl.pts.forEach((a, q) => { const d = Math.abs(a / sl.len * w - x); if (q > 0 && d < bd) { bd = d; best = q; } }); return best; };
+  cv.addEventListener('pointerdown', e => {
+    e.preventDefault(); try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+    const { x, w } = posAt(e), now = performance.now();
+    moved = false;
+    const j = nearLine(x, w);
+    if (j > 0) {
+      dragI = j;
+      lp = setTimeout(() => { if (!moved && dragI === j) { sl.pts.splice(j, 1); dragI = -1; slicesToPads(t, sl.len); pushTrack(i); touched(i); popValue('SLICE', 'REMOVED'); renderMain(); } }, 550);
+      draw(); return;
+    }
+    const a = Math.round(x / w * sl.len);
+    if (now - tapAt < 320 && Math.abs(x - tapX) < 24) {
+      // a double tap: a cut here
+      if (sl.pts.length >= 16) { toast('16 SLICES AT MOST'); return; }
+      sl.pts.push(a); sl.pts.sort((p1, p2) => p1 - p2);
+      slicesToPads(t, sl.len); pushTrack(i); touched(i); tapAt = 0; renderMain(); return;
+    }
+    tapAt = now; tapX = x;
+    let q = 0; while (q + 1 < sl.pts.length && sl.pts[q + 1] <= a) q++;
+    sliceSel = q; S.padSel[i] = q;
+    audio.send({ type: 'audition', t: i, midi: 36 + q, vel: 0.85, hold: 0.3 });
+    draw();
+  });
+  cv.addEventListener('pointermove', e => {
+    if (dragI < 1) return;
+    const { x, w } = posAt(e);
+    const a = Math.round(clamp(x, 0, w) / w * sl.len), g = minGap();
+    const lo = sl.pts[dragI - 1] + g, hi = (dragI + 1 < sl.pts.length ? sl.pts[dragI + 1] : sl.len) - g;
+    const v = clamp(a, lo, hi);
+    if (Math.abs(v - sl.pts[dragI]) > 2) { moved = true; sl.pts[dragI] = v; draw(); }
+  });
+  const up = () => {
+    clearTimeout(lp);
+    if (dragI > 0 && moved) { slicesToPads(t, sl.len); pushTrack(i); touched(i); audio.send({ type: 'audition', t: i, midi: 36 + dragI, vel: 0.85, hold: 0.3 }); sliceSel = dragI; }
+    dragI = -1; draw();
+  };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  sourcePeaks(sl.src).then(r => { src = r; requestAnimationFrame(() => { P = new PixelScreen(cv, 2); draw(); }); });
+  requestAnimationFrame(() => knobEls.forEach(k => k.draw()));
+  sliceEd = { draw };
 }
 // an encoder: a round pixel dial, its name and value beside it. Drag up or down (or sideways); a tap on a stepped one
 // goes to its next value. io: where its value comes from and goes (a p-lock's, in the step's sheet)
@@ -862,7 +1177,8 @@ function makeKnob(k, trackOf, io) {
       S2.line(cx, cy, cx + Math.cos(a) * (R - 3), cy + Math.sin(a) * (R - 3), on);
     }
     S2.rect(cx - 1, cy - 1, 2, 2, on);
-    val.textContent = fmtV(k, v, trackOf());
+    const txt = fmtV(k, v, trackOf());
+    val.textContent = txt; val.classList.toggle('long', txt.length > 6);
     el.classList.toggle('locked', lk);
   };
   el.addEventListener('pointerdown', e => {
@@ -1015,7 +1331,7 @@ function bpmDrag(el) {
     const dy = d.y - e.clientY; if (Math.abs(dy) > 4) d.moved = true;
     if (!d.moved) return;
     const v = clamp(Math.round(d.v + dy / 4), 40, 240);
-    if (v !== S.p.bpm) { S.p.bpm = v; S.p.g[0] = v; audio.send({ type: 'p', src: 'g', key: 0, v, t: 0 }); pushSong(); el.querySelector('b').textContent = v; popValue('BPM', String(v)); touched(null); }
+    if (v !== S.p.bpm) { S.p.bpm = v; S.p.g[0] = v; audio.send({ type: 'p', src: 'g', key: 0, v, t: 0 }); pushSong(); el.querySelector('b').textContent = v; popValue('BPM', String(v)); touched(null); tempoMoved(); }
   });
   el.addEventListener('pointerup', () => { if (d && !d.moved) tempoSheet(); d = null; });
   el.addEventListener('pointercancel', () => { d = null; });
@@ -1026,7 +1342,7 @@ function tempoSheet() {
   const sw = h('div', { class: 'row' });
   const paintSw = () => { sw.innerHTML = ''; [0, 0.2, 0.35, 0.5, 0.66].forEach(v => sw.append(h('button', { class: 'key' + (Math.abs(S.p.swing - v) < 0.01 ? ' on' : ''), onclick: () => { S.p.swing = v; pushSong(); touched(null); paintSw(); } }, Math.round(50 + v * 25) + '%'))); };
   paintSw();
-  const set = v => { S.p.bpm = clamp(Math.round(v), 40, 240); S.p.g[0] = S.p.bpm; audio.send({ type: 'p', src: 'g', key: 0, v: S.p.bpm, t: 0 }); pushSong(); bpm.textContent = S.p.bpm; touched(null); render(); };
+  const set = v => { S.p.bpm = clamp(Math.round(v), 40, 240); S.p.g[0] = S.p.bpm; audio.send({ type: 'p', src: 'g', key: 0, v: S.p.bpm, t: 0 }); pushSong(); bpm.textContent = S.p.bpm; touched(null); tempoMoved(); render(); };
   openSheet(h('div', {}, h('h3', {}, h('span', {}, 'TEMPO'), h('button', { class: 'key', onclick: closeSheet }, 'OK')), bpm,
     h('div', { class: 'row' }, [-10, -1, 1, 10].map(d => h('button', { class: 'key', onclick: () => set(S.p.bpm + d) }, (d > 0 ? '+' : '') + d)),
       h('button', { class: 'key on', onclick: () => { const t = performance.now(); taps.push(t); while (taps.length > 6) taps.shift(); if (taps.length > 1) { const dt = (taps[taps.length - 1] - taps[0]) / (taps.length - 1); if (dt > 200 && dt < 2000) set(60000 / dt); } } }, 'TAP')),
@@ -1074,6 +1390,8 @@ function frame(now) {
       if (ph !== c.classList.contains('ph')) { c.classList.toggle('ph', ph); if (ph && c.classList.contains('on')) { c.classList.remove('hit'); void c.offsetWidth; c.classList.add('hit'); } }
     }
   }
+  // SLICER's editor (the slice that plays)
+  if (S.mode === 'SOUND' && sliceEd) sliceEd.draw();
   // ALGO's ring
   if (S.mode === 'SEQ' && algoScreen && isAlgo() && algoScreen.c.isConnected) {
     const t = tr(), pl = algoPlanOf(t);
@@ -1086,8 +1404,16 @@ function frame(now) {
     screen.clear();
     const t = tr(), M = mach();
     const info = d.tr.subarray ? d.tr.subarray(S.sel * TRI, S.sel * TRI + TRI) : d.tr.slice(S.sel * TRI, S.sel * TRI + TRI);
-    const key = t.m === 'REPLIK8' ? (isKit(t) ? t.smp[S.padSel[S.sel] || 0] : t.smp[0]) : null;
-    drawMachine(screen, t.m, { info, ip: d.ip, track: t, peaks: key ? peaksOf.get(key) : null, sampleName: key ? degName(t, isKit(t) ? (S.padSel[S.sel] || 0) : 0) : '' }, now / 1000);
+    const key = t.m === 'REPLIK8' ? effKey(t, isKit(t) ? (S.padSel[S.sel] || 0) : 0) : null;
+    const rm = rmOf(t), sl = t.slices, base = rm === 'SLICER' ? (sl && sl.src) : key && key.split('#')[0];
+    const sp = base ? srcPeaks.get(base) : null;
+    if (base && !sp && rm !== 'KIT') sourcePeaks(base).catch(() => {});
+    let playPad = -1;
+    if (rm === 'SLICER' && info[4] > 0) for (let q = 0; q < 16; q++) if (slotOf.get(effKey(t, q)) === (info[6] | 0)) playPad = q;
+    const sy = rm === 'SAMPLER' ? syncOf(t) : null;
+    drawMachine(screen, t.m, { info, ip: d.ip, track: t, peaks: key ? peaksOf.get(key) : null, sampleName: key ? degName(t, isKit(t) ? (S.padSel[S.sel] || 0) : 0) : '',
+      mode: rm, src: sp ? sp.pk : null, dur: key ? durOfKey(key) : 0, slices: rm === 'SLICER' && sl && sl.pts ? sl.pts.map(a => a / (sl.len || 1)) : null, playPad,
+      syncText: sy && sy.mode ? 'SYNC ' + sy.beats + ' BEATS · ' + (sy.mode === 1 ? 'PITCH' : 'STRETCH') : '' }, now / 1000);
     const hd = $('.screen .hd');
     hd.querySelector('b').textContent = (S.sel + 1) + ' · ' + M.name;
     hd.querySelector('span').textContent = t.preset || (t.kit ? t.kit + ' KIT' : '');

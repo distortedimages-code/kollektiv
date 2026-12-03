@@ -17,6 +17,8 @@ Built for the phone first: one big grid that does everything.
 
 Every note stays in the jam's key and scale. Change the scale and the whole jam moves with it.
 
+**+ SAMPLE** on the screen imports a sound from the phone (WAV, AIFF, MP3, M4A, up to 20 s) and asks what to make of it: SAMPLER, SLICER or GRANULAR. A tempo in its name ("… 93bpm") is read and used.
+
 ## The machines
 
 | | |
@@ -26,7 +28,7 @@ Every note stays in the jam's key and scale. Change the scale and the whole jam 
 | **CHOIR** | A sung voice, from one singer up to four, with harmony parts and its own vast space. |
 | **TAURUS** | A thick monophonic bass with two beating saws, a transistor ladder and a falling contour. |
 | **MUTANT** | Three operators in a loop that tips into chaos, a wavefolder, and a mutation on every note. |
-| **REPLIK8** | A sampler with two factory kits or your own samples, a tunable aliasing character and six analog filter models. |
+| **REPLIK8** | Your samples, three ways. **SAMPLER** plays one on the keys, and **SYNC** fits a loop to the tempo by pitch or by KOLLEKTIV's own stretch that keeps its hits. **SLICER** cuts one at its transients or on a grid onto the pads, lays the slices on the steps, and lets you move, add or remove a cut. **GRANULAR** freezes or stretches its spectrum to forever, after Paulstretch, as a wide pad on the keys. Plus two factory kits, a tunable aliasing character and six analog filter models. |
 | **SY·RAW** | A raw virtual-analog voice: saw to pulse, detune, hard sync, a swarm of saws, a sub, through an MS-20 filter with its own envelope. |
 | **HEX·BD · HEX·SD · HEX·TM** | The hexagonal-pad analog kit of the early eighties: a softened triangle, transistor noise through a four-pole, a click and a bend, tuned into the scale. |
 | **JUNO** | Six voices after the 1984 polysynth: DCO saw and pulse with PWM, sub and noise, a four-position high-pass, a resonant four-pole that can whistle, ADSR, and the BBD chorus (I, II, I+II). |

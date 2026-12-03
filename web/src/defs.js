@@ -80,6 +80,41 @@ const VF_KNOBS = () => [k('TYPE', 'ip', P.FTYP, list(['LP', 'BP', 'HP']), { vals
   k('RESO', 'ip', P.RES), k('ENV', 'ip', P.FENV, v => { const x = Math.round((v - 0.5) * 200); return x === 0 ? '0' : (x > 0 ? '+' : '−') + Math.abs(x) + '%'; }, { bip: true }),
   k('ENV DEC', 'ip', P.FDEC, v => sec(0.005 * Math.pow(400, v)))];
 
+// ---- REPLIK8 (0.3.0): its modes and their pages. SAMPLER plays one sample on the keys (SYNC fits it to the tempo),
+// SLICER cuts one onto the pads (at its transients or on a grid), GRANULAR freezes and stretches one (the spectral
+// voice), KIT plays sixteen
+export const RK = { TUNE: 1, START: 2, ATK: 5, DEC: 6, KIT: 15, SPEED: 16, GRAN: 17, GPOS: 18, GSPD: 19, GWIN: 20, GSMR: 21, GJIT: 22, GBLUR: 23, GSHIM: 24, GWIDE: 25, GREL: 26 };
+export const RK_MODES = ['SAMPLER', 'SLICER', 'GRANULAR', 'KIT'];
+export const SYNC_BEATS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+export const SLICE_DIVS = [2, 4, 8, 12, 16];
+const RK_FILTERS = ['OFF', 'MOOG', 'MS-20', 'SEM', 'OSCAR', 'WASP', 'POLIVOKS'];
+const RK_SAMPLE = { id: 'SAMPLE', knobs: [k('TUNE', 'kp', 1, tune, { bip: true }), k('START', 'kp', 2), k('LOOP', 'kp', 3, list(['OFF', 'LOOP']), st(2)), k('ALIASING', 'kp', 4, off(pct)),
+  k('ATTACK', 'kp', 5, v => sec(0.0005 + 0.8 * v * v)), k('DECAY', 'kp', 6, v => v >= 0.98 ? 'HOLD' : sec(0.02 * Math.pow(300, v))), k('DIRECTION', 'kp', 7, list(['FWD', 'REV']), st(2)),
+  k('FILTER', 'kp', 8, list(RK_FILTERS), st(7))] };
+const RK_FILTER = { id: 'FILTER', knobs: [k('FILTER', 'kp', 8, list(RK_FILTERS), st(7)), k('CUTOFF', 'kp', 9, v => hz(20 * Math.pow(2, v * 10))),
+  k('RESO', 'kp', 10), k('ENV', 'kp', 11, bip(7, 'oct'), { bip: true }), k('ENV DEC', 'kp', 12, v => sec(0.01 * Math.pow(300, v))), k('DRIVE', 'kp', 13, off(pct)),
+  k('TYPE', 'kp', 14, list(['LP', 'BP', 'HP', 'NOTCH']), st(4))] };
+// SYNC: the sample's length in beats brought onto the project's tempo, by PITCH (faster is higher) or by STRETCH
+// (KOLLEKTIV's own, its attacks kept)
+const RK_SYNC = { id: 'SYNC', knobs: [k('SYNC', 'sy', 'mode', list(['OFF', 'PITCH', 'STRETCH']), st(3)), k('BEATS', 'sy', 'beats', v => String(SYNC_BEATS[Math.min(11, Math.floor(v * 12))]), st(12)),
+  k('TRANSIENTS', 'sy', 'sens', pct), k('TUNE', 'kp', 1, tune, { bip: true }), k('START', 'kp', 2), k('LOOP', 'kp', 3, list(['OFF', 'LOOP']), st(2)),
+  k('DECAY', 'kp', 6, v => v >= 0.98 ? 'HOLD' : sec(0.02 * Math.pow(300, v))), k('ALIASING', 'kp', 4, off(pct))] };
+const grSpeed = v => v < 0.01 ? 'FREEZE' : '×' + (0.004 * Math.pow(250, v)).toFixed(v < 0.4 ? 3 : 2);
+const RK_GRAIN = { id: 'GRAIN', knobs: [k('POSITION', 'kp', 18, pct), k('SPEED', 'kp', 19, grSpeed), k('WINDOW', 'kp', 20, list(['46ms', '93ms', '186ms', '372ms']), st(4)),
+  k('SMEAR', 'kp', 21, pct), k('SCATTER', 'kp', 22, off(pct)), k('BLUR', 'kp', 23, off(pct)), k('SHIMMER', 'kp', 24, off(pct)), k('WIDTH', 'kp', 25, off(pct))] };
+const RK_GENV = { id: 'ENV', knobs: [k('ATTACK', 'kp', 5, v => sec(0.002 + 4 * v * v)), k('DECAY', 'kp', 6, v => v >= 0.98 ? 'HOLD' : sec(0.05 * Math.pow(200, v))),
+  k('RELEASE', 'kp', 26, v => sec(0.05 * Math.pow(160, v))), k('TUNE', 'kp', 1, tune, { bip: true })] };
+const RK_SLICES = { id: 'SLICES', custom: 'slices', knobs: [k('TUNE', 'kp', 1, tune, { bip: true }), k('ATTACK', 'kp', 5, v => sec(0.0005 + 0.8 * v * v)),
+  k('DECAY', 'kp', 6, v => v >= 0.98 ? 'HOLD' : sec(0.02 * Math.pow(300, v))), k('DIRECTION', 'kp', 7, list(['FWD', 'REV']), st(2))] };
+export function replikPages(mode) {
+  if (mode === 'SLICER') return [RK_SLICES, RK_SAMPLE, RK_FILTER];
+  if (mode === 'GRANULAR') return [RK_GRAIN, RK_GENV];
+  if (mode === 'KIT') return [RK_SAMPLE, RK_FILTER];
+  return [RK_SYNC, RK_SAMPLE, RK_FILTER];
+}
+// GRANULAR's first settings: a frozen, wide, slowly blurred pad
+export const GRAN_DEFAULT = { 18: 0.3, 19: 0, 20: 0.625, 21: 1, 22: 0.08, 23: 0.35, 24: 0, 25: 0.6, 26: 0.45, 5: 0.25, 6: 1 };
+
 export const MACHINES = [
   { id: 'EPROM', name: 'EPROM', long: '8-BIT ROM · ANALOG VCO', mono: true, base: 48, color: '#ffb000',
     pages: [
@@ -131,15 +166,9 @@ export const MACHINES = [
         k('DECAY', 'kp', 6, v => v >= 0.98 ? 'HOLD' : sec(0.03 * Math.pow(200, v))), k('MUTATE', 'kp', 7, off(pct))] },
       { id: 'MORE', knobs: [k('ATTACK', 'kp', 8, v => sec(0.0008 + 0.4 * v * v)), k('SPREAD', 'kp', 9, off(pct))] },
     ] },
-  { id: 'REPLIK8', name: 'REPLIK8', long: 'SAMPLER · ALIASING · FILTERS', base: 60, color: '#e4e4e0', sampler: true,
-    pages: [
-      { id: 'SAMPLE', knobs: [k('TUNE', 'kp', 1, tune, { bip: true }), k('START', 'kp', 2), k('LOOP', 'kp', 3, list(['OFF', 'LOOP']), st(2)), k('ALIASING', 'kp', 4, off(pct)),
-        k('ATTACK', 'kp', 5, v => sec(0.0005 + 0.8 * v * v)), k('DECAY', 'kp', 6, v => v >= 0.98 ? 'HOLD' : sec(0.02 * Math.pow(300, v))), k('DIRECTION', 'kp', 7, list(['FWD', 'REV']), st(2)),
-        k('FILTER', 'kp', 8, list(['OFF', 'MOOG', 'MS-20', 'SEM', 'OSCAR', 'WASP', 'POLIVOKS']), st(7))] },
-      { id: 'FILTER', knobs: [k('FILTER', 'kp', 8, list(['OFF', 'MOOG', 'MS-20', 'SEM', 'OSCAR', 'WASP', 'POLIVOKS']), st(7)), k('CUTOFF', 'kp', 9, v => hz(20 * Math.pow(2, v * 10))),
-        k('RESO', 'kp', 10), k('ENV', 'kp', 11, bip(7, 'oct'), { bip: true }), k('ENV DEC', 'kp', 12, v => sec(0.01 * Math.pow(300, v))), k('DRIVE', 'kp', 13, off(pct)),
-        k('TYPE', 'kp', 14, list(['LP', 'BP', 'HP', 'NOTCH']), st(4))] },
-    ] },
+  // (0.3.0: nr, the sample's own pitch on the scale's first degree: a loop plays as recorded)
+  { id: 'REPLIK8', name: 'REPLIK8', long: 'SAMPLER · SLICER · GRANULAR', base: 60, nr: true, color: '#e4e4e0', sampler: true,
+    pages: [RK_SAMPLE, RK_FILTER] },
   // (0.2.0) IMPAKT's raw VA, through IMPAKT's voice filter
   { id: 'SY·RAW', name: 'SY·RAW', long: 'RAW VA · SYNC · SWARM', mono: true, base: 36, color: '#ffc640',
     pages: [
@@ -241,7 +270,7 @@ export function machineDefaults(id) {
   if (IMPAKT_DEFAULTS[id]) return { ip: { ...IMPAKT_DEFAULTS[id] }, kp: [] };
   if (id === 'TAURUS') return { ip: {}, kp: [0.5 / 9, 0.35, 0.5, 0.3, 0.25, 0.78, 0.55, 0] };
   if (id === 'MUTANT') return { ip: {}, kp: [0.28, 0.45, 0.2, 0.15, 0.25, 0.35, 0.45, 0.25, 0.0, 0.3] };
-  if (id === 'REPLIK8') return { ip: {}, kp: [0, 0.5, 0, 0, 0, 0, 0.98, 0, 0, 1, 0.1, 0.5, 0.3, 0, 0, 0] };
+  if (id === 'REPLIK8') return { ip: {}, kp: [0, 0.5, 0, 0, 0, 0, 0.98, 0, 0, 1, 0.1, 0.5, 0.3, 0, 0, 0, 0, 0, 0.3, 0, 0.625, 1, 0.08, 0.35, 0, 0.6, 0.45] };
   if (id === 'JUNO') return { ip: {}, kp: OWN_PRESETS.JUNO[0].kp.slice() };
   return { ip: {}, kp: [] };
 }

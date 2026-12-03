@@ -1,6 +1,6 @@
 // KOLLEKTIV — the page's side of the engine: the AudioContext at 44.1 kHz (MIFM1's TAURUS is tuned for it), the
 // worklet, the samples decoded and sent, and what the worklet reports.
-const VERSION = '0.2.1';
+const VERSION = '0.3.0';
 export let ctx = null, node = null;
 export const live = { tick: null, ready: false, error: null };
 const listeners = new Set();
@@ -61,6 +61,8 @@ export async function decode(url) {
   decoded.set(url, p);
   try { return await p; } catch (e) { decoded.delete(url); throw e; }
 }
+// (a sample just decoded on the page: kept, so that its upload's URL is not fetched again)
+export function prime(url, s) { decoded.set(url, Promise.resolve(s)); }
 export async function decodeBuffer(buf) {
   const c = ctx || new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 44100);
   const ab = await new Promise((res, rej) => { const r = c.decodeAudioData(buf.slice(0), res, rej); if (r && r.then) r.then(res, rej); });

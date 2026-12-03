@@ -64,7 +64,7 @@ input { font: inherit; }
 /* ---- the screen */
 .screen { position: relative; flex: none; height: 104px; margin: 2px 8px 6px; border: 2px solid var(--frame); background: #000; overflow: hidden; }
 .screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
-.screen .hd { position: absolute; left: 6px; top: 3px; right: 6px; display: flex; justify-content: space-between; pointer-events: none; }
+.screen .hd { position: absolute; left: 6px; top: 3px; right: 84px; display: flex; justify-content: space-between; pointer-events: none; }
 .screen .hd b { font: 700 11px var(--silk); color: var(--amber); letter-spacing: 1px; }
 .screen .hd span { font: 18px var(--vt); color: var(--amber2); max-width: 60%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pop { position: absolute; right: 6px; bottom: 6px; background: var(--amber); color: #000; padding: 2px 8px; display: none; align-items: baseline; gap: 8px; }
@@ -126,6 +126,21 @@ input { font: inherit; }
 .knobs.mini .knob span { font-size: 21px; line-height: 18px; max-width: 100%; }
 .trk.algo b::after { content: '◆'; font-size: 7px; vertical-align: top; margin-left: 1px; color: inherit; }
 
+/* (0.3.0) the samples: the screen's import, LOAD AS, the slicer */
+.scrimp { position: absolute; right: 5px; top: 4px; z-index: 2; font: 700 9px var(--silk); letter-spacing: 1px; color: var(--amber); background: #000;
+          border: 2px solid var(--amber); padding: 3px 6px; }
+.scrimp:active { background: var(--amber); color: #000; }
+.loadsheet .wavebox { position: relative; height: 70px; border: 2px solid var(--frame); margin: 4px 0 10px; }
+.loadsheet .wavebox canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+.loadas { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; border: 2px solid var(--frame); padding: 8px 10px; margin-bottom: 6px; background: #000; }
+.loadas b { font: 700 14px var(--silk); color: var(--amber); letter-spacing: 2px; }
+.loadas span { font: 18px var(--vt); color: var(--grey); line-height: 18px; }
+.loadas:active, .loadas:hover { border-color: var(--amber); }
+.sled { position: relative; flex: 1; min-height: 120px; border: 2px solid var(--frame); background: #000; touch-action: none; margin-bottom: 6px; }
+.sled canvas { position: absolute; inset: 0; width: 100%; height: calc(100% - 14px); image-rendering: pixelated; touch-action: none; }
+.sled small { position: absolute; left: 4px; right: 4px; bottom: 1px; font: 700 7px var(--silk); color: var(--faint); letter-spacing: 0; white-space: nowrap; overflow: hidden; }
+.knobs.mini.one { flex: 0 0 108px; grid-template-rows: minmax(0, 1fr); padding-bottom: 6px; }
+
 /* the MACHINE page */
 .mach { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -150,6 +165,7 @@ input { font: inherit; }
 .knob .kt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .knob b { font: 700 10px var(--silk); color: var(--dim); letter-spacing: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .knob span { font: 26px var(--vt); color: var(--amber); line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.knob span.long { font-size: 21px; }
 .knob.act { border-color: var(--amber); } .knob.act b { color: var(--amber); }
 .knob.locked { border-color: var(--red); } .knob.locked span { color: var(--red); }
 .knob.locked b::before { content: '■ '; color: var(--red); }

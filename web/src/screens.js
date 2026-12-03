@@ -304,6 +304,8 @@ function mutant(S, d, t, W, H, lvl) {
 }
 
 function replik(S, d, t, W, H, lvl) {
+  if (d.mode === 'SLICER') return slicer(S, d, t, W, H);
+  if (d.mode === 'GRANULAR') return granular(S, d, t, W, H);
   const info = d.info || [];
   const n = info[4] | 0, pos = info[5] || 0;
   // a cassette: its two reels turning while it plays
@@ -326,6 +328,52 @@ function replik(S, d, t, W, H, lvl) {
     if (n) S.rect(x0 + Math.floor(pos * w), y0, 1, h, RED);
   } else S.text('NO SAMPLE', x0, y0 + 4, DIM);
   S.text(d.sampleName || '', x0, H - 7, n ? AMBER : DIM);
+  if (d.syncText) S.text(d.syncText, W - 3, H - 7, Math.floor(t * 2) % 2 && n ? AMBER2 : AMBER, 1, 'right');
+}
+
+// (0.3.0) SLICER: the sample along the screen, its cuts numbered, the slice that plays lit
+function slicer(S, d, t, W, H) {
+  const info = d.info || [], pk = d.src, sl = d.slices || [];
+  const x0 = 2, w = W - 4, y0 = 12, h = H - 20;
+  if (!pk) { S.text('NO SAMPLE · + SAMPLE', x0 + 2, y0 + 4, DIM); return; }
+  for (let q = 0; q < sl.length; q++) {
+    const xa = x0 + Math.round(sl[q] * w), xb = x0 + (q + 1 < sl.length ? Math.round(sl[q + 1] * w) : w);
+    const on = q === d.playPad;
+    if (on) S.rect(xa, y0, Math.max(1, xb - xa), h, '#2a1d00');
+    for (let x = xa; x < xb; x++) {
+      const v = pk[Math.floor((x - x0) / w * pk.length)] || 0, hh = Math.max(1, Math.round(v * h));
+      S.rect(x, y0 + Math.floor((h - hh) / 2), 1, hh, on ? AMBER2 : DIM);
+    }
+    S.rect(xa, y0 - 2, 1, h + 4, on ? RED : AMBER);
+  }
+  S.text(sl.length + ' SLICES', x0, H - 7, AMBER);
+  if (d.playPad >= 0) S.text('SLICE ' + (d.playPad + 1), W - 3, H - 7, AMBER2, 1, 'right');
+}
+
+// GRANULAR: the sample dim, the window being read (a box that breathes), the spectrum it holds in eight bars
+function granular(S, d, t, W, H) {
+  const info = d.info || [], pk = d.src, k = (d.track && d.track.kp) || [];
+  const n = info[4] | 0, pos = info[5] || (k[18] || 0);
+  const x0 = 2, w = Math.floor(W * 0.62), y0 = 12, h = H - 20;
+  if (pk) for (let x = 0; x < w; x++) {
+    const v = pk[Math.floor(x / w * pk.length)] || 0, hh = Math.max(1, Math.round(v * h));
+    S.rect(x0 + x, y0 + Math.floor((h - hh) / 2), 1, hh, DIMMER);
+  }
+  const win = [0.046, 0.093, 0.186, 0.372][Math.min(3, Math.floor((k[20] || 0) * 4))];
+  const ww = Math.max(2, Math.round(w * Math.min(0.5, win / Math.max(0.2, d.dur || 4)))) + 2;
+  const px = x0 + Math.round(pos * w);
+  const br = n ? 0.5 + 0.5 * Math.sin(t * 6) : 0;
+  S.frame(px - ww / 2, y0 - 2, ww, h + 4, n ? (br > 0.5 ? AMBER2 : AMBER) : DIM);
+  S.rect(px, y0, 1, h, n ? RED : DIM);
+  // the spectrum: eight bars
+  const bx = x0 + w + 6, bw = Math.max(2, Math.floor((W - bx - 3) / 8) - 1);
+  for (let q = 0; q < 8; q++) {
+    const v = Math.min(1, (info[8 + q] || 0) * 0.9), hh = Math.round(v * h);
+    S.rect(bx + q * (bw + 1), y0 + h - hh, bw, Math.max(1, hh), n ? (q % 2 ? AMBER2 : AMBER) : DIMMER);
+  }
+  const spd = k[19] || 0;
+  S.text(spd < 0.01 ? 'FREEZE' : 'STRETCH', x0, H - 7, n ? AMBER : DIM);
+  S.text(n ? n + (n > 1 ? ' VOICES' : ' VOICE') : 'GRANULAR', W - 3, H - 7, n ? AMBER2 : DIM, 1, 'right');
 }
 
 // the small tiles of the MACHINE page: each machine's idle animation
