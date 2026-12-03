@@ -6,8 +6,9 @@ import { MACHINES, machineOf, MACHINE_INDEX, STRIP_PAGES, STRIP_DEFAULT, FX_PAGE
   ALGO_PAGES, algoFmt, RK, RK_MODES, replikPages, SYNC_BEATS, SLICE_DIVS, GRAN_DEFAULT, machineDefaults } from './defs.js';
 import * as ST from './sampletools.js';
 import { newProject, newTrack, presetsOf, applyPreset, summary, seqTrack, songMsg, trackBulk, globalBulk, toggleNote, setNote, setLength, clone, randomId, LENS, NT,
+  NPAT, syncPats, switchPat, patEmpty, copyPat, pastePat, clearPat, chainMsg,
   LOCKABLE, getLock, setLock, clearLock, clearLocks, hasLocks, algoOn, varyFeel, varyHint } from './project.js';
-import { plan as algoPlan, stepEvents, bake as algoBake, DIVS, PHRASES, varyPlan } from './algo.js';
+import { plan as algoPlan, stepEvents, DIVS, PHRASES, varyPlan } from './algo.js';
 import { PixelScreen, drawMachine, drawTile, drawRing, drawAlgo, drawFx, AMBER, DIM, RED } from './screens.js';
 const TRI = 16;             // (the worklet's report: sixteen numbers a track)
 
@@ -40,6 +41,7 @@ const S = {
   playing: false, rec: false, peers: [], room: null, step: -1, frac: 0, tick: null, lastHits: new Array(8).fill(0),
   flash: new Array(8).fill(0), popUntil: 0, padSel: {}, newIds: new Set(), lastNoteCell: null,
   algoPage: {}, algoFx: { last: -1, at: 0, i: -1 },
+  patView: false, ci: 0, pstep: -1, chainB: null, chainSeq: 1, clip: null,
   quant: store.quant(),
 };
 const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
@@ -224,6 +226,7 @@ function pushAll() {
   audio.send({ type: 'bulk', list: globalBulk(S.p) });
   for (let i = 0; i < NT; i++) audio.send({ type: 'bulk', list: trackBulk(S.p, i) });
   audio.send(songMsg(S.p));
+  audio.send(chainMsg(S.p, ++S.chainSeq, !S.playing));
   for (let i = 0; i < NT; i++) pushSamples(i);
 }
 const pushSeq = i => audio.send({ type: 'track', t: i, track: seqTrack(S.p, i) });
@@ -235,7 +238,7 @@ function touched(i) {
   S.dirty = true;
   $('.send') && $('.send').classList.add('dirty');
   clearTimeout(S.draftT);
-  S.draftT = setTimeout(() => store.saveDraft(S.pid, { base: S.baseId, state: S.p, at: Date.now() }), 500);
+  S.draftT = setTimeout(() => { syncPats(S.p); store.saveDraft(S.pid, { base: S.baseId, state: S.p, at: Date.now() }); }, 500);
   renderTracks();
 }
 
@@ -441,11 +444,14 @@ function doMove(id) {
 }
 function migrate(p) {
   if (!p.samples) p.samples = {};
+  if (p.pat === undefined) p.pat = 0;                                   // (0.8.0) the patterns
+  if (!p.chain || !p.chain.length) p.chain = [p.pat];
   if (p.g.length < G_DEFAULT.length) p.g = [...p.g, ...G_DEFAULT.slice(p.g.length)];
   for (const t of p.tracks) {
     if (!t.smp) t.smp = []; if (!t.locks) t.locks = {};
     t.st = STRIP_DEFAULT.map((d, k) => t.st && t.st[k] !== undefined ? t.st[k] : d);
     t.fx = FX_DEFAULT.map((d, k) => t.fx && t.fx[k] !== undefined ? t.fx[k] : d);      // (0.7.0)
+    if (!t.pp || t.pp.length !== NPAT) t.pp = Array.from({ length: NPAT }, (_, j) => (t.pp && t.pp[j]) || null);
   }
 }
 
@@ -473,6 +479,7 @@ async function sendVersion(note) {
   const btn = $('.send');
   btn && (btn.disabled = true);
   try {
+    syncPats(S.p);
     const state = clone(S.p);
     const id = await store.addVersion(S.pid, S.baseId, S.me.nick, S.me.color, note || null, summary(state), state);
     S.baseId = id; S.dirty = false; store.clearDraft(S.pid);
@@ -842,7 +849,7 @@ function degName(t, deg) {
 
 // ---- SEQ: eight steps a page, eight notes of the scale (or eight pads); or (0.2.0) ALGO, the track's rules
 let gridCells = [];
-// STEP | ALGO: how the track makes its notes
+// ALGO (lit) or the steps: how the track makes its notes
 function seqModeKeys() {
   const t = tr(), al = isAlgo(t);
   const go = on => {
@@ -851,9 +858,106 @@ function seqModeKeys() {
     pushSeq(S.sel); touched(S.sel); renderTracks(); renderMain();
     popValue('SEQ', on ? 'ALGO · RULES' : 'STEPS · BY HAND');
   };
-  return [h('button', { class: 'key seg' + (al ? '' : ' on'), onclick: () => go(false) }, 'STEP'), h('button', { class: 'key seg' + (al ? ' on' : ''), onclick: () => go(true) }, 'ALGO')];
+  // (0.8.0: one key, lit while the rules play: room for the pattern key)
+  return [patKey(), h('button', { class: 'key' + (al ? ' on' : ''), title: 'Steps by hand, or ALGO: rules', onclick: () => go(!al) }, 'ALGO')];
 }
+// (0.8.0) the pattern key: the one open, its number; a tap opens the sixteen
+function patKey() {
+  return h('button', { class: 'key patk' + (S.patView ? ' on' : ''), title: 'Patterns', onclick: () => { S.patView = !S.patView; renderMain(); } }, 'P' + ((S.p.pat || 0) + 1));
+}
+// ---- (0.8.0) PATTERNS, Pocket Operator's way. A tap: that pattern plays when this one ends (at once, stopped). Taps
+// in a burst chain: 2, 2, 5 plays 2 twice then 5, round again (a song). Held: copied; held on an empty one: pasted.
+// CLEAR PATTERN empties the open one (every track)
+const CHAIN_WINDOW = 1600;          // (ms between two taps of the same chain)
+function renderPats(m) {
+  const p = S.p, cur = p.pat || 0;
+  const chainEl = h('span', { class: 'chainv' });
+  const sub = h('div', { class: 'sub tight' }, patKey(), h('b', { class: 'plab' }, 'PATTERNS'), h('span', { class: 'sp' }), chainEl);
+  const grid = h('div', { class: 'pgrid' });
+  const pads = [];
+  for (let j = 0; j < NPAT; j++) {
+    const ord = h('i', { class: 'ord' }), dots = h('i', { class: 'dots' });
+    const b = h('button', { class: 'ppad' }, h('b', {}, String(j + 1)), ord, dots);
+    let lp = null;
+    b.addEventListener('pointerdown', e => { e.preventDefault(); lp = setTimeout(() => { lp = 'done'; holdPat(j); }, 550); });
+    const end = () => { if (lp && lp !== 'done') { clearTimeout(lp); tapPat(j); } lp = null; };
+    b.addEventListener('pointerup', end);
+    b.addEventListener('pointercancel', () => { if (lp && lp !== 'done') clearTimeout(lp); lp = null; });
+    b.addEventListener('contextmenu', e => e.preventDefault());
+    grid.append(b); pads.push({ b, ord, dots });
+  }
+  const clr = h('button', { class: 'key clearpat', onclick: e => {
+    const btn = e.currentTarget;
+    if (!btn.dataset.armed) {
+      btn.dataset.armed = '1'; btn.textContent = 'SURE? TAP AGAIN'; btn.classList.add('armed');
+      setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.classList.remove('armed'); paint(); } }, 1800);
+      return;
+    }
+    clearPat(S.p, S.p.pat || 0);
+    for (let i = 0; i < NT; i++) pushSeq(i);
+    touched(null); popValue('PATTERN ' + ((S.p.pat || 0) + 1), 'CLEARED'); renderMain();
+  } });
+  const hint = h('p', { class: 'plh' }, 'TAP: PLAYS NEXT · TAP TAP TAP: A CHAIN · HOLD: COPY · HOLD AN EMPTY ONE: PASTE');
+  const paint = () => {
+    const c = p.chain && p.chain.length ? p.chain : [cur];
+    pads.forEach(({ b, ord, dots }, j) => {
+      const empty = patEmpty(p, j);
+      b.classList.toggle('cur', j === (p.pat || 0));
+      b.classList.toggle('full', !empty);
+      const where = c.map((x, k) => x === j ? k + 1 : 0).filter(Boolean);
+      b.classList.toggle('inq', where.length > 0);
+      ord.textContent = c.length > 1 && where.length ? where.join('·') : '';
+      // which tracks have notes in it
+      dots.innerHTML = '';
+      if (!empty) p.tracks.forEach((t, i) => { const has = j === (p.pat || 0) ? Object.keys(t.steps).length : (t.pp && t.pp[j] && Object.keys(t.pp[j].s).length); dots.append(h('u', { class: has ? 'y' : '' })); });
+    });
+    chainEl.innerHTML = '';
+    chainEl.append(h('small', {}, 'CHAIN'));
+    c.forEach((x, k) => chainEl.append(h('em', { class: S.playing && k === S.ci ? 'now' : '' }, String(x + 1))));
+    if (!clr.dataset.armed) clr.textContent = 'CLEAR PATTERN ' + ((p.pat || 0) + 1);
+  };
+  S.patPaint = paint;
+  paint();
+  m.append(sub, h('div', { class: 'pats' }, grid, clr, hint));
+}
+function tapPat(j) {
+  const now = performance.now();
+  if (S.chainB && now - S.chainB.at < CHAIN_WINDOW) { S.chainB.list.push(j); S.chainB.at = now; }
+  else S.chainB = { id: ++S.chainSeq, list: [j], at: now };
+  S.p.chain = S.chainB.list.slice();
+  if (!S.playing) {
+    if ((S.p.pat || 0) !== S.p.chain[0]) switchPat(S.p, S.p.chain[0]);
+    audio.send(chainMsg(S.p, S.chainB.id, true));
+    for (let i = 0; i < NT; i++) pushSeq(i);
+  } else audio.send(chainMsg(S.p, S.chainB.id, false));
+  touched(null);
+  popValue(S.p.chain.length > 1 ? 'CHAIN' : 'PATTERN', S.p.chain.map(x => x + 1).join(' · '));
+  if (S.patPaint) S.patPaint();
+  renderSubPatKey();
+}
+function holdPat(j) {
+  if (!patEmpty(S.p, j)) { S.clip = copyPat(S.p, j); popValue('PATTERN ' + (j + 1), 'COPIED'); if (navigator.vibrate) navigator.vibrate(20); return; }
+  if (!S.clip) { popValue('PATTERN ' + (j + 1), 'HOLD A FULL ONE TO COPY'); return; }
+  pastePat(S.p, j, S.clip);
+  for (let i = 0; i < NT; i++) pushSeq(i);
+  touched(null); popValue('PATTERN ' + (j + 1), 'PASTED'); if (navigator.vibrate) navigator.vibrate([15, 40, 15]);
+  if (S.patPaint) S.patPaint();
+}
+const renderSubPatKey = () => document.querySelectorAll('.patk').forEach(b => { b.textContent = 'P' + ((S.p.pat || 0) + 1); });
+// the sequencer moved on (the pattern's end): the page opens the one it plays
+audio.onPat(d => {
+  if (!S.p) return;
+  S.ci = d.ci;
+  if (d.pat !== (S.p.pat || 0)) {
+    switchPat(S.p, d.pat);
+    if (S.mode === 'SEQ' && !S.patView) renderMain();
+    renderTracks();
+  }
+  renderSubPatKey();
+  if (S.patView && S.patPaint) S.patPaint();
+});
 function renderSeq(m) {
+  if (S.patView) return renderPats(m);
   if (isAlgo()) return renderAlgo(m);
   const t = tr(), M = mach(), kit = isKit(t), sc = scaleOf(S.p.scale), n = sc.iv.length;
   const pages = t.len / 8;
@@ -952,7 +1056,7 @@ function keepVary(btn) {
   popValue('VARY', 'KEPT IN THE STEPS');
 }
 // ALGO: the ring of the rhythm (its pulses, accents, repeats, where it is), the pool of notes, the rules on three
-// pages of eight. BAKE writes what the rules play into steps (and goes back to STEP, to edit by hand)
+// pages of eight
 let algoScreen = null, algoCache = { key: '', pl: null };
 function algoPlanOf(t) {
   const n = scaleOf(S.p.scale).iv.length, key = JSON.stringify(t.algo) + n + isKit(t);
@@ -967,7 +1071,7 @@ function renderAlgo(m) {
     ...ALGO_PAGES.map((p, i) => h('button', { class: 'key' + (i === pi ? ' on' : ''), onclick: () => { S.algoPage[S.sel] = i; renderMain(); } }, p.id)),
   );
   const cv = h('canvas');
-  const ring = h('div', { class: 'ring' }, cv, h('button', { class: 'key bake', title: 'Write what the rules play into the steps', onclick: e => bakeAlgo(e.currentTarget) }, '→ STEPS'));
+  const ring = h('div', { class: 'ring' }, cv);
   // the pool: eight degrees over PITCH (a kit's: eight pads) that the phrase walks
   const pool = h('div', { class: 'pool' }, h('span', { class: 'lab' }, isKit(t) ? 'PADS' : 'POOL'));
   const d = algoPlanOf(t).d;
@@ -991,19 +1095,6 @@ function renderAlgo(m) {
   m.append(sub, h('div', { class: 'algo' }, ring, pool, box));
   gridCells = [];
   requestAnimationFrame(() => { algoScreen = new PixelScreen(cv, 2); knobEls.forEach(k => k.draw()); });
-}
-function bakeAlgo(btn) {
-  if (!btn.dataset.armed) {
-    btn.dataset.armed = '1'; btn.textContent = 'TO STEPS?'; btn.classList.add('live');
-    setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = '→ STEPS'; btn.classList.remove('live'); } }, 1800);
-    return;
-  }
-  const t = tr(), pl = algoPlanOf(t), cyc = pl.d.N * pl.d.div;
-  const len = LENS.find(L => L >= cyc) || LENS[LENS.length - 1];
-  t.steps = algoBake(t.algo, scaleOf(S.p.scale).iv.length, isKit(t), len);
-  t.len = len; t.locks = {}; t.algo.on = 0;
-  pushSeq(S.sel); touched(S.sel); renderTracks(); renderMain();
-  popValue('IN THE STEPS', len + ' STEPS · ALGO KEPT');
 }
 function paintSeq() {
   const t = tr();
@@ -1565,7 +1656,7 @@ function popValue(label, value) {
 // ------------------------------------------------------------------------------------------------ the frame loop
 audio.onTick(d => {
   S.tick = d;
-  S.step = d.step; S.playing = d.playing; S.tickAt = performance.now() - (d.frac || 0) * 15000 / (S.p ? S.p.bpm : 120);
+  S.step = d.step; S.pstep = d.pstep ?? d.step; S.playing = d.playing; S.tickAt = performance.now() - (d.frac || 0) * 15000 / (S.p ? S.p.bpm : 120);
   for (let i = 0; i < 8; i++) {
     const hits = d.tr[i * TRI + 1];
     if (hits !== S.lastHits[i]) { S.lastHits[i] = hits; S.flash[i] = performance.now(); }
@@ -1584,7 +1675,7 @@ function frame(now) {
   }
   // the playhead
   if (S.mode === 'SEQ' && gridCells.length) {
-    const t = tr(), s = S.step >= 0 && S.playing ? S.step % t.len : -1;
+    const t = tr(), s = S.pstep >= 0 && S.playing ? S.pstep % t.len : -1;
     for (const c of gridCells) {
       const ph = +c.dataset.step === s;
       if (ph !== c.classList.contains('ph')) { c.classList.toggle('ph', ph); if (ph && c.classList.contains('on')) { c.classList.remove('hit'); void c.offsetWidth; c.classList.add('hit'); } }

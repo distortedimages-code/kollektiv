@@ -1,12 +1,13 @@
 // KOLLEKTIV — the page's side of the engine: the AudioContext at 44.1 kHz (MIFM1's TAURUS is tuned for it), the
 // worklet, the samples decoded and sent, and what the worklet reports.
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 export let ctx = null, node = null;
 export const live = { tick: null, ready: false, error: null };
 const listeners = new Set();
 export const onTick = f => { listeners.add(f); return () => listeners.delete(f); };
-let recHandler = null;
+let recHandler = null, patHandler = null;
 export const onRec = f => { recHandler = f; };
+export const onPat = f => { patHandler = f; };        // (0.8.0) the pattern the sequencer moved on to
 
 // a silent <audio> element playing alongside: iOS then plays Web Audio even with the ringer switch on silent
 function silentWav(sr) {
@@ -43,6 +44,7 @@ export async function start() {
       else if (d.type === 'error') { live.error = d.message; rej(new Error(d.message)); }
       else if (d.type === 'tick') { live.tick = d; for (const f of listeners) f(d); }
       else if (d.type === 'rec' || d.type === 'reclen') { recHandler && recHandler(d); }
+      else if (d.type === 'pat') { patHandler && patHandler(d); }
     };
   });
   if (ctx.state !== 'running') await ctx.resume();

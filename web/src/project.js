@@ -6,6 +6,49 @@ import { ALGO_DEFAULT, decode as algoDecode, roleOf } from './algo.js';
 
 export const NT = 8;
 export const LENS = [16, 32, 64];
+export const NPAT = 16;
+
+// (0.8.0) PATTERNS, Pocket Operator's way: sixteen, each holding every track's steps, their locks and their length.
+// The one open (p.pat) lives in the tracks' own steps / locks / len (what the rest of the page edits); the others in
+// each track's pp[j] ({ s: steps, l: locks, n: len }, or null). p.chain: the patterns played in turn (a song)
+export function syncPats(p) {
+  for (const t of p.tracks) {
+    if (!t.pp) t.pp = new Array(NPAT).fill(null);
+    const empty = !Object.keys(t.steps || {}).length && !Object.keys(t.locks || {}).length;
+    t.pp[p.pat || 0] = empty ? null : { s: t.steps, l: t.locks || {}, n: t.len };
+  }
+}
+export function switchPat(p, n) {
+  syncPats(p);
+  for (const t of p.tracks) {
+    const e = t.pp[n];
+    t.steps = e ? e.s : {}; t.locks = e ? (e.l || {}) : {};
+    if (e && e.n) t.len = e.n;
+  }
+  p.pat = n;
+}
+export function patEmpty(p, j) {
+  return p.tracks.every(t => j === (p.pat || 0) ? !Object.keys(t.steps).length : !(t.pp && t.pp[j] && Object.keys(t.pp[j].s).length));
+}
+export function copyPat(p, j) { syncPats(p); return p.tracks.map(t => (t.pp[j] ? clone(t.pp[j]) : null)); }
+export function pastePat(p, j, clip) {
+  syncPats(p);
+  p.tracks.forEach((t, i) => { t.pp[j] = clip[i] ? clone(clip[i]) : null; });
+  if (j === (p.pat || 0)) switchPat(p, j);
+}
+export function clearPat(p, j) {
+  syncPats(p);
+  for (const t of p.tracks) t.pp[j] = null;
+  if (j === (p.pat || 0)) switchPat(p, j);
+}
+// a track's patterns as the sequencer takes them: [{ steps, locks (a step's list of [src, key, value]), len }, or null]
+function seqPats(s, t) {
+  const cur = s.pat || 0, lk = L => { const o = {}; for (const [st, M] of Object.entries(L || {})) o[st] = Object.entries(M).map(([k, v]) => { const [src, key] = k.split(':'); return [src, +key, v]; }); return o; };
+  return Array.from({ length: NPAT }, (_, j) => {
+    const e = j === cur ? { s: t.steps, l: t.locks, n: t.len } : (t.pp && t.pp[j]);
+    return e && (Object.keys(e.s || {}).length || j === cur) ? { steps: e.s || {}, locks: lk(e.l), len: e.n || t.len } : null;
+  });
+}
 
 export function newTrack(mid, preset) {
   const d = machineDefaults(mid);
@@ -49,7 +92,7 @@ export function newProject(name) {
   tracks[1].st[8] = 0.35; tracks[3].st[8] = 0.5; tracks[4].st[8] = 0.3;
   const g = G_DEFAULT.slice();
   g[G.DKSRC] = (1 + 0.5) / 9;           // (the kick's track ducks the others, if they ask)
-  return { v: 1, name: name || 'UNTITLED JAM', bpm: 120, swing: 0, root: 9, scale: 'MINOR', g, tracks, samples: {} };
+  return { v: 1, name: name || 'UNTITLED JAM', bpm: 120, swing: 0, root: 9, scale: 'MINOR', g, tracks, samples: {}, pat: 0, chain: [0] };
 }
 
 export const clone = s => JSON.parse(JSON.stringify(s));
@@ -63,11 +106,8 @@ export function summary(s) {
 // what the sequencer plays of a track
 export function seqTrack(s, i) {
   const t = s.tracks[i], m = machineOf(t.m);
-  // (the p-locks as the worklet takes them: a step's list of [src, key, value])
-  const locks = {};
-  for (const [st, L] of Object.entries(t.locks || {})) locks[st] = Object.entries(L).map(([k, v]) => { const [src, key] = k.split(':'); return [src, +key, v]; });
   return { m: MACHINE_INDEX[t.m], base: m.base, oct: t.oct, len: t.len, kit: t.m === 'REPLIK8' && t.kp[15] >= 0.5, mono: !!m.mono, tie: !!m.tie,
-    nr: !!m.nr, mute: t.st[9] >= 0.5, steps: t.steps, locks, algo: t.algo && t.algo.on ? t.algo : null,
+    nr: !!m.nr, mute: t.st[9] >= 0.5, pats: seqPats(s, t), algo: t.algo && t.algo.on ? t.algo : null,
     vary: t.vary && t.vary.amt > 0.004 ? { amt: t.vary.amt, seed: t.vary.seed | 0, feel: varyFeel(t), hint: varyHint(t) } : null };
 }
 // (0.6.0) VARY: its feel (STRAIGHT, SWING, SHUFFLE; 0.5.1's LOOSE was a swing), and who plays what on a track: a kit's
@@ -92,6 +132,10 @@ export function songMsg(s, withTracks = true) {
   const sc = scaleOf(s.scale);
   return { type: 'song', bpm: s.bpm, swing: s.swing, root: s.root, iv: sc.iv, mask: scaleMask(s.root, sc.iv),
     tracks: withTracks ? s.tracks.map((_, i) => seqTrack(s, i)) : undefined };
+}
+// (0.8.0) the chain the sequencer plays (now: from its first pattern at once, the song stopped)
+export function chainMsg(s, id = 0, now = true) {
+  return { type: 'chain', chain: (s.chain && s.chain.length ? s.chain : [s.pat || 0]).slice(), pat: s.pat || 0, id, now };
 }
 // everything the engine must be told of a track (its machine first)
 export function trackBulk(s, i) {

@@ -4,6 +4,7 @@
 // grooves, delays fall between the 16ths). Bundled by tools/build_web.sh into web/worklet.js.
 import { plan, stepEvents, varyPlan, varyEvents } from './algo.js';
 const CH = 32, TRI = 16;
+const EMPTY_PAT = { steps: {}, locks: {}, len: 16 };       // (0.8.0) a pattern with nothing on it
 
 class Kollektiv extends AudioWorkletProcessor {
   constructor(options) {
@@ -43,6 +44,10 @@ class Kollektiv extends AudioWorkletProcessor {
     this.vplans = new Array(8).fill(null); this.vk = new Array(8).fill(-1);
     this.ak = new Array(8).fill(0); this.aT = new Array(8).fill(0); this.aDiv = new Array(8).fill(0);
     this.queue = [];
+    // (0.8.0) PATTERNS: the chain played (a song), where it is in it, the pattern playing and the step it began on; a
+    // chain asked for while it plays waits for the pattern's end (pend); id: the taps that built it (more taps of the
+    // same burst lengthen it where it is)
+    this.chain = [0]; this.ci = 0; this.pat = 0; this.patStart = 0; this.pend = null; this.chainId = -1;
     // p-locks: each track's settings as the page set them (base), the locks its last note applied (active), and, for a
     // step heard on its own (the step's sheet), when its locks let go
     this.base = Array.from({ length: 8 }, () => new Map());
@@ -64,6 +69,17 @@ class Kollektiv extends AudioWorkletProcessor {
         for (let t = 0; t < 8; t++) this.replan(t);
         break;
       case 'track': this.tracks[d.t] = d.track; this.replan(d.t); break;
+      case 'chain': {
+        const c = d.chain && d.chain.length ? d.chain.slice() : [d.pat | 0];
+        if (d.now || !this.playing) {
+          this.chain = c; this.ci = 0; this.pend = null; this.chainId = d.id;
+          const was = this.pat; this.pat = c[0];
+          if (this.playing && was !== this.pat) this.patternChanged();
+          else for (let t = 0; t < 8; t++) this.replan(t);
+        } else if (d.id === this.chainId && !this.pend) { this.chain = c; if (this.ci >= c.length) this.ci = 0; }
+        else { this.pend = c; this.chainId = d.id; }
+        break;
+      }
       case 'machine': x.kv_set_machine(d.t, d.m); break;
       case 'p':
         if (d.src === 'g') { x.kv_set_g(d.key, d.v); break; }
@@ -87,7 +103,13 @@ class Kollektiv extends AudioWorkletProcessor {
         break;
       }
       case 'play':
-        if (d.on && !this.playing) { this.pos = 0; this.step = 0; this.nextAt = 0; this.skip = {}; this.queue = []; this.ak.fill(0); this.aT.fill(0); this.aDiv.fill(0); this.vk.fill(-1); }
+        if (d.on && !this.playing) {
+          this.pos = 0; this.step = 0; this.nextAt = 0; this.skip = {}; this.queue = []; this.ak.fill(0); this.aT.fill(0); this.aDiv.fill(0); this.vk.fill(-1);
+          if (this.pend) { this.chain = this.pend; this.pend = null; }
+          this.ci = 0; this.patStart = 0;
+          if (this.pat !== this.chain[0]) { this.pat = this.chain[0]; for (let t = 0; t < 8; t++) this.replan(t); }
+          this.port.postMessage({ type: 'pat', pat: this.pat, ci: this.ci, chain: this.chain });
+        }
         if (!d.on && this.playing) { x.kv_all_off(); for (let t = 0; t < 8; t++) this.locks(t, null); this.queue = []; }
         this.playing = !!d.on;
         x.kv_transport(this.playing ? 1 : 0);
@@ -156,6 +178,26 @@ class Kollektiv extends AudioWorkletProcessor {
     for (const e of this.queue) e.at *= r;
     for (const h of this.held.values()) h.atPos *= r;
   }
+  // (0.8.0) a track's pattern (steps, locks, len): the one playing, or another (the next one, a step ahead)
+  patOf(tr, j = this.pat) { return (tr && tr.pats && tr.pats[j]) || EMPTY_PAT; }
+  // the pattern's length: its longest track
+  patLen(j = this.pat) { let n = 0; for (const tr of this.tracks) if (tr && tr.pats && tr.pats[j]) n = Math.max(n, tr.pats[j].len || tr.len || 16); return n || 16; }
+  nextPat() { return this.pend ? this.pend[0] : this.chain[(this.ci + 1) % this.chain.length]; }
+  // the pattern's end: the chain's next (a chain waiting starts from its first)
+  advance() {
+    if (this.pend) { this.chain = this.pend; this.pend = null; this.ci = 0; }
+    else this.ci = (this.ci + 1) % this.chain.length;
+    const was = this.pat;
+    this.pat = this.chain[this.ci]; this.patStart = this.step;
+    if (this.pat !== was) this.patternChanged();
+    this.port.postMessage({ type: 'pat', pat: this.pat, ci: this.ci, chain: this.chain });
+  }
+  // another pattern: VARY's takes made from its steps, what was queued of the last one let go
+  patternChanged() {
+    this.queue = this.queue.filter(e => e.k === 'a');
+    this.skip = {};
+    for (let t = 0; t < 8; t++) { this.replan(t); if (this.vplans[t]) this.vk[t] = -1; }
+  }
   // a track's ALGO plan, made again when the track or the scale changes; a track that leaves ALGO drops what it queued
   replan(t) {
     const tr = this.tracks[t];
@@ -164,7 +206,8 @@ class Kollektiv extends AudioWorkletProcessor {
     if (was && !this.plans[t]) this.queue = this.queue.filter(e => e.t !== t);
     if (!was && this.plans[t]) { this.aDiv[t] = 0; this.locks(t, null); }
     const vwas = this.vplans[t];
-    this.vplans[t] = tr && !tr.algo && tr.vary && tr.steps ? varyPlan(tr.steps, tr.len, tr.vary.amt, tr.vary.seed, this.iv.length, !!tr.kit, !!tr.tie, tr.vary.feel | 0, tr.vary.hint) : null;
+    const pt = this.patOf(tr);
+    this.vplans[t] = tr && !tr.algo && tr.vary ? varyPlan(pt.steps, pt.len || tr.len, tr.vary.amt, tr.vary.seed, this.iv.length, !!tr.kit, !!tr.tie, tr.vary.feel | 0, tr.vary.hint) : null;
     if (vwas && !this.vplans[t]) this.queue = this.queue.filter(e => !(e.t === t && e.k === 'v'));
     if (!vwas && this.vplans[t]) this.vk[t] = -1;
   }
@@ -208,11 +251,12 @@ class Kollektiv extends AudioWorkletProcessor {
     for (let t = 0; t < 8; t++) {
       const vp = this.vplans[t], tr = this.tracks[t];
       if (!vp || !tr) continue;
-      if (this.vk[t] < 0) this.vk[t] = Math.ceil(now16 - 1e-9);
+      if (this.vk[t] < 0) this.vk[t] = Math.max(this.patStart, Math.ceil(now16 - 1e-9));
+      const end = this.patStart + this.patLen();
       let guard = 0;
-      while (this.vk[t] < horizon && guard++ < 64) {
+      while (this.vk[t] < horizon && this.vk[t] < end && guard++ < 64) {
         const k = this.vk[t], sw = (k & 1) ? this.swing * 0.5 : 0;
-        for (const e of varyEvents(vp, k)) {
+        for (const e of varyEvents(vp, k - this.patStart)) {
           const hold = e.len > 0 ? Math.max(0.01, e.len * sl / sampleRate - 0.004) : (tr.tie ? 0 : sl / sampleRate);
           this.queue.push({ at: Math.max(this.pos, (k + sw + e.dt) * sl), t, midi: this.midiOf(tr, e.deg), vel: e.vel, hold, k: 'v' });
           added = true;
@@ -230,27 +274,31 @@ class Kollektiv extends AudioWorkletProcessor {
     let g = q === 2 ? Math.round(p / 2) * 2 : Math.round(p);
     const off = q === 0 ? Math.max(-0.49, Math.min(0.49, p - g)) : 0;
     // (ahead: the step has not played yet in this pass, it must not play the note again: the key was heard)
-    return { step: ((g % tr.len) + tr.len) % tr.len, off: Math.abs(off) < 0.02 ? 0 : off, ahead: g >= this.step };
+    const len = this.patOf(tr).len || tr.len, r = g - this.patStart;
+    return { step: ((r % len) + len) % len, off: Math.abs(off) < 0.02 ? 0 : off, ahead: g >= this.step };
   }
   recStep(t) { return this.recAt(t).step; }
 
   fire(s) {
-    const x = this.x, L = this.stepLen();
+    const x = this.x, L = this.stepLen(), ps = s - this.patStart, pl = this.patLen();
     for (let t = 0; t < this.tracks.length; t++) {
       const tr = this.tracks[t];
-      if (!tr || !tr.steps || tr.mute || tr.algo) continue;
-      const ts = s % tr.len;
+      if (!tr || !tr.pats || tr.mute || tr.algo) continue;
+      const pt = this.patOf(tr), len = pt.len || tr.len, steps = pt.steps, locks = pt.locks;
+      const ts = ps % len;
       // (VARY: the step's locks now, its notes from the queue)
       if (this.vplans[t]) {
-        if (tr.steps[ts] && tr.steps[ts].length) { this.locks(t, tr.locks && tr.locks[ts]); for (const n of tr.steps[ts]) delete this.skip[t + ':' + ts + ':' + n[0]]; }
+        if (steps[ts] && steps[ts].length) { this.locks(t, locks && locks[ts]); for (const n of steps[ts]) delete this.skip[t + ':' + ts + ':' + n[0]]; }
         continue;
       }
-      // (REC unquantised: the next step's notes played early go now into the queue, at their time)
-      const nx = tr.steps[(s + 1) % tr.len];
+      // (REC unquantised: the next step's notes played early go now into the queue, at their time; the next step
+      // the next pattern's first, at the end of this one)
+      const np = ps + 1 >= pl ? this.patOf(tr, this.nextPat()) : pt;
+      const nx = np.steps[ps + 1 >= pl ? 0 : (ps + 1) % len];
       if (nx) for (const n of nx) if (n[3] < 0) this.queueNote(t, tr, n, (s + 1 + n[3]) * L, L);
-      const notes = tr.steps[ts];
+      const notes = steps[ts];
       if (!notes || !notes.length) continue;
-      this.locks(t, tr.locks && tr.locks[ts]);
+      this.locks(t, locks && locks[ts]);
       for (const n of notes) {
         const [deg, vel, len, off] = n;
         const key = t + ':' + ts + ':' + deg;
@@ -275,6 +323,7 @@ class Kollektiv extends AudioWorkletProcessor {
       if (this.playing) {
         // the steps that fall in this chunk start with it
         while (this.pos + m > this.nextAt) {
+          if (this.step - this.patStart >= this.patLen()) this.advance();
           this.fire(this.step);
           this.step++;
           const sl = this.stepLen();
@@ -312,6 +361,7 @@ class Kollektiv extends AudioWorkletProcessor {
       const fx = new Float32Array(mem, x.kv_fx_info(this.sel), 8).slice();
       const sl = this.stepLen();
       this.port.postMessage({ type: 'tick', playing: this.playing, step: this.playing ? Math.max(0, this.step - 1) : -1,
+        pstep: this.playing ? Math.max(0, this.step - 1 - this.patStart) : -1, pat: this.pat, ci: this.ci,
         frac: this.playing ? ((this.pos - (this.step - 1) * sl) / sl) : 0, tr, ip, mi, fx, qm: x.kv_qmask() }, [tr.buffer, ip.buffer]);
     }
     return true;
