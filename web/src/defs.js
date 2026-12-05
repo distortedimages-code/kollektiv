@@ -294,6 +294,28 @@ export const V909_DEFAULT = [0.45, 0.5, 0.5, 0.5, 0.15, 0.1, 0.35, 0.8,  0.5, 0.
   0.5, 0.5, 0.5, 0.5, 0.4, 0.1, 0.3, 0.7,  0.3, 0.5, 0.5, 0.5, 0.35, 0.6, 0.6, 0.6,  0.5, 0.5, 0.5, 0.5, 0.5, 0.6, 0.35, 0.7,
   0.45, 0.15, 0.1, 0.6, 0.5, 0.4, 0.4, 0.75];
 export const machineOf = id => MACHINES.find(m => m.id === id) || MACHINES[0];
+// (0.15.0) GLASS: an homage to Philip Glass (core kv_glass.cpp): physically modelled strings (bowed, plucked), a felt
+// piano, a combo organ; its PROCESS plays the note's chord as his figures do
+export const GLASS_FIGS = ['HOLD', 'BROKEN', '3:2', 'ADDITIVE', 'OSCILLATE', 'CYCLE', 'ALBERTI'];
+export const GLASS_INSTR = ['QUARTET', 'PIZZ', 'PIANO', 'ORGAN'];
+const gk = (label, key, fmt = pct, more = {}) => k(label, 'kp', key, fmt, more);
+MACHINES.push({ id: 'GLASS', name: 'GLASS', long: 'STRINGS · FELT PIANO · ORGAN · PROCESSES', base: 48, color: '#bcd8ff', len: 16,
+  pages: [
+    { id: 'PLAY', knobs: [gk('INSTR', 0, list(GLASS_INSTR), st(4)), gk('PRESSURE', 1), gk('POSITION', 2, v => v < 0.18 ? 'TASTO' : v > 0.82 ? 'PONT' : pct(v)),
+      gk('NOISE', 3), gk('ATTACK', 4), gk('VIBRATO', 5), gk('PLAYERS', 6, list(['SOLO', '2', '3', '4']), st(4)), gk('LEVEL', 7)] },
+    { id: 'BODY', knobs: [gk('BODY', 8, list(['AUTO', 'VIOLIN', 'VIOLA', 'CELLO', 'DRY']), st(5)), gk('SIZE', 9), gk('WOOD', 10),
+      gk('STRING', 11, v => v < 0.4 ? 'GUT' : v > 0.6 ? 'STEEL' : 'MIXED'), gk('DAMP', 12), gk('ROOM', 13, off(pct)),
+      gk('MIC', 14, v => v < 0.33 ? 'CLOSE' : v < 0.66 ? 'MID' : 'FAR'), gk('WIDTH', 15)] },
+    { id: 'PROCESS', knobs: [gk('FIGURE', 16, list(GLASS_FIGS), st(7)), gk('RATE', 17, list(['1/8', '1/8T', '1/16', '1/16T']), st(4)),
+      gk('CHORD', 18, list(['WRITTEN', 'TRIAD', '7TH', 'SUS', 'OPEN', 'ADD9']), st(6)), gk('OCTAVES', 19, list(['1', '2', '3']), st(3)),
+      gk('PROG', 20, list(['OFF', 'i VI iv V', 'i VI III VII', 'i iv VI V', 'i VII VI V']), st(5)), gk('BARS', 21, list(['1', '2', '4']), st(3)),
+      gk('ACCENT', 22), gk('GATE', 23)] },
+  ] });
+const gs = (i, n) => (i + 0.5) / n;
+// PLAY 0-7 (INSTR PRESSURE POSITION NOISE ATTACK VIBRATO PLAYERS LEVEL), BODY 8-15 (BODY SIZE WOOD STRING DAMP ROOM MIC
+// WIDTH), PROCESS 16-23 (FIGURE RATE CHORD OCTAVES PROG BARS ACCENT GATE)
+export const GLASS_DEFAULT = [gs(0, 4), 0.5, 0.45, 0.45, 0.35, 0.45, gs(0, 4), 0.75,  gs(0, 5), 0.5, 0.5, 0.35, 0.45, 0.32, 0.25, 0.6,
+  gs(1, 7), gs(0, 4), gs(1, 6), gs(1, 3), gs(0, 5), gs(1, 3), 0.4, 0.85];
 export const MACHINE_INDEX = Object.fromEntries(MACHINES.map((m, i) => [m.id, i]));
 export const EP_LABELS = { EP_FAM, EP_NAMES };
 
@@ -392,6 +414,7 @@ export function machineDefaults(id) {
   if (id === 'WEST') return { ip: {}, kp: WEST_DEFAULT.slice() };
   if (id === '808') return { ip: {}, kp: V808_DEFAULT.slice() };
   if (id === 'SDS·8') return { ip: {}, kp: SDS_DEFAULT.slice() };
+  if (id === 'GLASS') return { ip: {}, kp: GLASS_DEFAULT.slice() };
   return { ip: {}, kp: [] };
 }
 
@@ -400,7 +423,24 @@ const v9p = o => { const a = V909_DEFAULT.slice(); for (const [k, v] of Object.e
 const v8p = o => { const a = V808_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
 const sdp = o => { const a = SDS_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
 const sdr = i => (i + 0.5) / 12;      // (an SDS·8 RATIO: its place in SDS_RATIOS)
+const glp = o => { const a = GLASS_DEFAULT.slice(); for (const [k, v] of Object.entries(o)) a[+k] = v; return a; };
 export const OWN_PRESETS = {
+  // (0.15.0) GLASS: kp 0 INSTR, 1 PRESSURE, 2 POSITION, 3 NOISE, 4 ATTACK, 5 VIBRATO, 6 PLAYERS, 7 LEVEL · 8 BODY, 9 SIZE,
+  // 10 WOOD, 11 STRING, 12 DAMP, 13 ROOM, 14 MIC, 15 WIDTH · 16 FIGURE, 17 RATE, 18 CHORD, 19 OCTAVES, 20 PROG, 21 BARS,
+  // 22 ACCENT, 23 GATE
+  GLASS: [
+    { name: 'QUARTET', kp: GLASS_DEFAULT.slice() },
+    { name: 'CELLO MOTOR', kp: glp({ 16: gs(4, 7), 19: gs(0, 3), 8: gs(3, 5), 1: 0.6, 4: 0.25, 5: 0.3, 22: 0.6 }) },
+    { name: 'SLOW BOWS', kp: glp({ 16: gs(0, 7), 4: 0.85, 5: 0.6, 6: gs(1, 4), 13: 0.45, 18: gs(4, 6), 19: gs(1, 3), 1: 0.45 }) },
+    { name: '3 AGAINST 2', kp: glp({ 16: gs(2, 7), 17: gs(0, 4), 19: gs(1, 3), 4: 0.3, 22: 0.5 }) },
+    { name: 'ENSEMBLE', kp: glp({ 6: gs(2, 4), 16: gs(1, 7), 17: gs(2, 4), 13: 0.42, 14: 0.45, 5: 0.5 }) },
+    { name: 'PIZZICATI', kp: glp({ 0: gs(1, 4), 16: gs(6, 7), 17: gs(0, 4), 13: 0.4, 1: 0.45 }) },
+    { name: 'FELT PIANO', kp: glp({ 0: gs(2, 4), 16: gs(1, 7), 17: gs(1, 4), 1: 0.35, 3: 0.5, 5: 0.35, 12: 0.3, 13: 0.35, 14: 0.15, 23: 0.95 }) },
+    { name: 'PIANO 3:2', kp: glp({ 0: gs(2, 4), 16: gs(2, 7), 17: gs(0, 4), 19: gs(2, 3), 1: 0.4, 3: 0.45, 13: 0.38, 23: 0.95 }) },
+    { name: 'PIANO ROLLS', kp: glp({ 0: gs(2, 4), 16: gs(3, 7), 17: gs(2, 4), 20: gs(1, 5), 21: gs(1, 3), 1: 0.45, 13: 0.35, 23: 0.9 }) },
+    { name: 'COMBO ORGAN', kp: glp({ 0: gs(3, 4), 16: gs(3, 7), 17: gs(0, 4), 2: 0.55, 1: 0.45, 5: 0.25, 13: 0.25, 3: 0.35, 7: 0.6 }) },
+    { name: 'ORGAN CYCLES', kp: glp({ 0: gs(3, 4), 16: gs(5, 7), 17: gs(2, 4), 20: gs(4, 5), 2: 0.75, 1: 0.55, 5: 0.3, 7: 0.55 }) },
+  ],
   // (0.10.0) 909·OVR: kp 40 VOLTAGE, 41 FB FM, 42 FB AM, 43 DYNAMICS, 44 ACCENT, 45 PUNCH, 46 SATURATE
   '909': [
     { name: 'OVERVOLT', kp: V909_DEFAULT.slice() },

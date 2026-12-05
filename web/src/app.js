@@ -50,7 +50,7 @@ const S = {
 };
 const isAlgo = (t = tr()) => !!(t.algo && t.algo.on);
 if (/[?&]local\b/.test(location.search)) window.__kv = { S, get slotOf() { return slotOf; } };   // (local tests)
-const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO', '909': '909', WEST: 'WST', '808': '808', 'SDS·8': 'SDS' };
+const SHORT = { EPROM: 'EPR', HALO: 'HAL', CHOIR: 'CHR', TAURUS: 'TAU', MUTANT: 'MUT', REPLIK8: 'RPK', 'SY·RAW': 'SYR', 'HEX·BD': 'HBD', 'HEX·SD': 'HSD', 'HEX·TM': 'HTM', JUNO: 'JNO', '909': '909', WEST: 'WST', '808': '808', 'SDS·8': 'SDS', GLASS: 'GLS' };
 const tr = () => S.p.tracks[S.sel];
 const mach = () => machineOf(tr().m);
 const isKit = (t = tr()) => (t.m === 'REPLIK8' && t.kp[15] >= 0.5) || !!machineOf(t.m).kit;   // (0.10.0: the 909's pads)
@@ -435,7 +435,7 @@ function freeTrack(prefer) {
   const pick = (prefer && empty.find(x => prefer(x.t))) || empty[0] || T.slice().sort((a, b) => a.n - b.n)[0];
   return pick.i;
 }
-const SYNTHS = ['JUNO', 'SY·RAW', 'EPROM', 'MUTANT', 'TAURUS', 'HALO', 'CHOIR', 'WEST'];
+const SYNTHS = ['JUNO', 'SY·RAW', 'EPROM', 'MUTANT', 'TAURUS', 'HALO', 'CHOIR', 'WEST', 'GLASS'];
 function doMove(id) {
   if (id === 'TWEAK') { S.mode = 'SEQ'; render(); toast("GO WILD · EVERY RIFF STAYS ON THE TIMELINE"); return; }
   const drum = t => isKit(t) || /^HEX/.test(t.m);
@@ -1228,7 +1228,7 @@ function seqPointer(grid) {
     const t = tr(), M = mach(), deg = press.deg;
     const has = (t.steps[step] || []).some(x => x[0] === deg);
     if (on === has) return;
-    toggleNote(t, step, deg, M.mono || false, 0.85, M.tie ? 4 : 1);
+    toggleNote(t, step, deg, M.mono || false, 0.85, M.len || (M.tie ? 4 : 1));
     const o = press.row.find(o => o.step === step);
     if (on && o) { anim(o.c, 'hit'); audition(deg); }
     press.did = true;
@@ -1265,7 +1265,7 @@ function seqPointer(grid) {
     clearTimeout(press.timer);
     if (!press.long && !press.mode) {
       const t = tr(), M = mach();
-      const added = toggleNote(t, press.step, press.deg, M.mono || false, 0.85, M.tie ? 4 : 1);   // (HALO, CHOIR: a beat; TIE in the step's sheet)
+      const added = toggleNote(t, press.step, press.deg, M.mono || false, 0.85, M.len || (M.tie ? 4 : 1));   // (HALO, CHOIR: a beat; TIE in the step's sheet)
       if (added) { anim(press.cell, 'hit'); audition(press.deg); }
       pushSeq(S.sel); touched(S.sel); paintSeq();
     } else if (press.did) touched(S.sel);

@@ -1,6 +1,6 @@
 // KOLLEKTIV — the page's side of the engine: the AudioContext at 44.1 kHz (MIFM1's TAURUS is tuned for it), the
 // worklet, the samples decoded and sent, and what the worklet reports.
-const VERSION = '0.14.0';
+const VERSION = '0.15.0';
 export let ctx = null, node = null;
 export const live = { tick: null, ready: false, error: null };
 const listeners = new Set();

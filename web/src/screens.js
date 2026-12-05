@@ -56,7 +56,31 @@ export function drawMachine(S, mid, d, t) {
     case 'WEST': return west(S, d, t, W, H, lvl);
     case '808': return v909(S, d, t, W, H, lvl, V8N);
     case 'SDS·8': return sds8(S, d, t, W, H, lvl);
+    case 'GLASS': return glass(S, d, t, W, H, lvl);
   }
+}
+// (0.15.0) GLASS: the quartet's strings (violin, viola, cello; the piano's or the organ's) shaking as they sound, the
+// figure's sixteen places and the one playing, its name
+const GLF = ['HOLD', 'BROKEN', '3:2', 'ADDITIVE', 'OSCILLATE', 'CYCLE', 'ALBERTI'];
+function glass(S, d, t, W, H, lvl) {
+  const info = d.info || [], kp = (d.track && d.track.kp) || [];
+  const ins = Math.min(3, Math.floor((kp[0] || 0) * 4)), fig = Math.min(6, Math.floor((kp[16] || 0) * 7));
+  const names = ins >= 2 ? ['VN', 'VA', 'VC', ins === 2 ? 'PNO' : 'ORG'] : ['VN', 'VA', 'VC', '·'];
+  const top = 9, bot = H - 10, sw = Math.min(14, Math.floor((W * 0.5) / 4));
+  for (let i = 0; i < 4; i++) {
+    const x = 6 + i * sw + Math.floor(sw / 2), e = Math.min(1, (info[4 + i] || 0) * 3);
+    const col = e > 0.05 ? (e > 0.5 ? AMBER2 : AMBER) : DIM;
+    let py = top;
+    for (let y = top; y <= bot; y += 2) {
+      const a = e * 3 * Math.sin(Math.PI * (y - top) / (bot - top)) * Math.sin(t * (40 - i * 6) + y * 0.15);
+      S.line(x + Math.round(a), py, x + Math.round(a), y, col); py = y;
+    }
+    S.text(names[i], x, bot + 1, e > 0.05 ? AMBER : DIM, 1, 'center');
+  }
+  // the figure: its sixteen places, the one playing; its name and the instrument
+  const fx = 8 + 4 * sw, cw = Math.max(3, Math.floor((W - fx - 8) / 16)), ph = Math.floor((info[8] || 0) * 16 + 0.01), on = (info[10] || 0) > 0;
+  for (let i = 0; i < 16; i++) S.rect(fx + i * cw, bot - 2, cw - 1, 4, on && i === ph ? RED : i % 4 === 0 ? '#3a2700' : '#1c1c1c');
+  S.text(GLF[fig], fx, top + 4, on ? AMBER2 : AMBER, 1, 'left');
 }
 // (0.12.0) 808·OVR: its eleven channels, as the 909's screen; SDS·8: the hexagonal pads (kick, snare, three toms, perc)
 // lit by their voices, the gated room's gate
@@ -500,6 +524,13 @@ export function drawTile(S, mid, t, on, lvl = 0) {
       const beat = (t * 2) % 1, r = 4 + Math.round((1 - Math.min(1, beat * 3)) * 4);
       for (let a = 0; a < 24; a++) { const th = a / 24 * Math.PI * 2; S.dot(cx - 6 + Math.cos(th) * r, cy + Math.sin(th) * r * 0.8, a % 2 ? DIM : col); }
       for (let i = 0; i < 4; i++) S.rect(cx + 5 + i * 3, cy - 3 + (Math.floor(t * 4) % 4 === i ? -2 : 0), 2, 6, Math.floor(t * 4) % 4 === i ? AMBER2 : DIM);
+      break;
+    }
+    case 'GLASS': {
+      // three strings and a bow crossing them, back and forth
+      for (let i = 0; i < 3; i++) S.line(cx - 6 + i * 6, cy - 8, cx - 6 + i * 6, cy + 8, col);
+      const bx = Math.round(Math.sin(t * 2) * 9);
+      S.line(cx - 12 + bx, cy + 3, cx + 12 + bx, cy - 3, AMBER2);
       break;
     }
     case 'SDS·8': {

@@ -34,6 +34,7 @@
 #include "kv_mod.h"
 #include "kv_909.h"
 #include "kv_808.h"
+#include "kv_glass.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -49,6 +50,7 @@ enum Machine { KM_EPROM = 0, KM_HALO, KM_CHOIR, KM_TAURUS, KM_MUTANT, KM_REPLIK,
                KM_V909,                                                    // (0.10.0) 909·OVR
                KM_WEST,                                                    // (0.11.0) IMPAKT's WEST, on macros
                KM_V808, KM_SDS8,                                           // (0.12.0) 808·OVR, SDS·8
+               KM_GLASS,                                                   // (0.15.0) GLASS
                KM_COUNT };
 // the strip
 static unsigned SOLO = 0u;          // (0.14.0) the tracks soloed on this phone (a bit each; 0: none)
@@ -819,6 +821,7 @@ struct KTrack
     Juno ju;
     V909 v9;                        // (0.10.0)
     V808 v8; SDS8 sd;               // (0.12.0)
+    Glass gl;                       // (0.15.0)
     // TAURUS: its gate, held by a key, or for a time
     int tGate, tHeld, tNote; float tHoldLeft;
     Mutant mu;
@@ -1099,6 +1102,7 @@ void setMachine (int t, int km)
     if (km == KM_V909 && k.machine != KM_V909) v9Init (k.v9);
     if (km == KM_V808 && k.machine != KM_V808) v8Init (k.v8);
     if (km == KM_SDS8 && k.machine != KM_SDS8) sdInit (k.sd);
+    if (km == KM_GLASS && k.machine != KM_GLASS) glInit (k.gl);
     if (km == KM_WEST && k.machine != KM_WEST) { westDefaults (t); E.tr[t].wsNext = 0; E.tr[t].wsShake = 0.0f; }
     // (0.3.0) another machine: its own settings start from nothing (the page sends them all), not the last one's
     if (km != k.machine) std::memset (k.kp, 0, sizeof (k.kp));
@@ -1396,6 +1400,7 @@ void noteOn (int t, int midi, float vel, float holdSec, int pad)
     if (k.machine == KM_V909) { v9Start (k.v9, k.kp, midi - 36, vel); k.hits++; return; }    // (its pads: 36 up)
     if (k.machine == KM_V808) { v8Start (k.v8, k.kp, midi - 36, vel); k.hits++; return; }
     if (k.machine == KM_SDS8) { sdStart (k.sd, k.kp, midi - 36, vel, E.quantMask()); k.hits++; return; }
+    if (k.machine == KM_GLASS) { glStart (k.gl, k.kp, midi, key, vel, holdSec, E.quantMask(), modPos16, SR); k.hits++; return; }
     impNoteOn (t, midi, vel, holdSec, pad);
 }
 
@@ -1408,6 +1413,7 @@ void noteOff (int t, int midi)
     if (k.machine == KM_MUTANT) { muRelease (k.mu, midi); return; }
     if (k.machine == KM_REPLIK) { rkRelease (k.rk, midi); grRelease (k.gr, midi); return; }
     if (k.machine == KM_JUNO) { juRelease (k.ju, midi); return; }
+    if (k.machine == KM_GLASS) { glRelease (k.gl, midi); return; }
     if (k.machine == KM_V909 || k.machine == KM_V808 || k.machine == KM_SDS8) return;   // (one-shots)
     // (IMPAKT's: the voice holding this key, if it still does: a key let go after another was pressed leaves the new one)
     impNoteOff (t, midi);
@@ -1424,6 +1430,7 @@ void allOff()
         for (auto& v : k.mu.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; v.stage = 2; }
         for (auto& v : k.rk.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; if (v.amp.stage) v.amp.stage = 4; }
         for (auto& v : k.ju.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; v.stage = 3; }
+        if (k.machine == KM_GLASS) glAllOff (k.gl);
         for (auto& v : k.gr.v) if (v.active) { v.held = 0; v.holdLeft = 0.0f; if (v.amp.stage) v.amp.stage = 4; }
     }
 }
@@ -1545,6 +1552,7 @@ void renderChunk (int n, float* L, float* R)
             case KM_V909: v9Render (k.v9, k.kp, k.mid, n, SR); break;
             case KM_V808: v8Render (k.v8, k.kp, k.mid, n, SR); break;
             case KM_SDS8: sdRender (k.sd, k.kp, k.mid, k.side, n, SR); break;
+            case KM_GLASS: glRender (k.gl, k.kp, k.mid, k.side, n, SR, modPos16, 60.0f / std::fmax (G[G_BPM], 20.0f) * SR * 0.25f, E.quantMask()); break;
             case KM_TAURUS:
             {
                 if (k.tGate && ! k.tHeld && k.tHoldLeft > 0.0f) { k.tHoldLeft -= (float) n; if (k.tHoldLeft <= 0.0f) { taurus_gate (t, 0); k.tGate = 0; } }
@@ -1900,6 +1908,11 @@ EXPORT(kv_track_info)  const float* kv_track_info (int t)
     else if (k.machine == kv::KM_V909) { for (int q = 0; q < kv::V9_VOICES; ++q) INFO[4 + q] = k.v9.lvl[q]; }
     else if (k.machine == kv::KM_V808) { for (int q = 0; q < kv::V8_VOICES; ++q) INFO[4 + q] = k.v8.lvl[q]; }
     else if (k.machine == kv::KM_SDS8) { for (int q = 0; q < kv::SD_VOICES; ++q) INFO[4 + q] = k.sd.lvl[q]; INFO[10] = k.sd.gate; }
+    else if (k.machine == kv::KM_GLASS)
+    {
+        for (int q = 0; q < 4; ++q) INFO[4 + q] = k.gl.bodyLvl[q];
+        INFO[8] = k.gl.tickPh; int a = 0; for (auto& v : k.gl.v) a += v.on ? 1 : 0; INFO[9] = (float) a; INFO[10] = (float) k.gl.nh;
+    }
     else if (k.machine == kv::KM_WEST) { float w[sk::WS_INFO + 8]; kv::E.westInfo (t, w); for (int q = 0; q < 12; ++q) INFO[4 + q] = w[q]; }
     else if (k.machine == kv::KM_JUNO)
     {
