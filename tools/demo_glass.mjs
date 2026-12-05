@@ -1,4 +1,4 @@
-// 0.15.0: GLASS's demos through web/kollektiv.wasm (the whole engine: the strip, the master), a progression in A minor
+// 0.15.0 (0.16.0): GLASS's demos through web/kollektiv.wasm (the whole engine: the strip, the master), a progression in A minor
 // (A F D E, a chord every two bars, one note each: the PROCESS makes the chords), one preset a file, and a trio
 // (piano 3:2, slow bows, the cello's motor) in build/test/glass_*.wav.
 //   node tools/demo_glass.mjs
